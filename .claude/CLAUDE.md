@@ -132,7 +132,7 @@ A test that only passes with luck is a failing test. Start racing threads with a
 | Day | Work | Done when | Status |
 |---|---|---|---|
 | Sat 28 Nov | Skeleton, protocol constants, design | builds | ✅ done |
-| Sat 28–Sun 29 | `Seat`/`Showtime`/`BookingService` with sorted locks, the fake `Clock`, JUnit T-01..T-03 and T-08..T-16 | T-02 and T-03 green | ⬜ next |
+| Sat 28–Sun 29 | `Seat`/`Showtime`/`BookingService` with sorted locks, the fake `Clock`, JUnit T-01..T-03 and T-08..T-16 | T-02 and T-03 green | ✅ done (21 JUnit tests green, plus `demoTest`) |
 | Sun 29 | Acceptor + semaphore, ClientHandler, Outbox/EventBus push, sweeper, idempotency, watchdog, demo flags, loadtest bots | 200-bot race shows exactly 1 winner. `--unsafe` double-books and `--unordered` deadlocks, as intended. | ⬜ |
 | Mon 30–Tue 1 | Support the app's integration (in cinema-app) | phone + emulator book against the laptop | ⬜ |
 | Wed 2 | Full checklist, README, fat jar, slides, rehearsal on the hotspot | — | ⬜ |
