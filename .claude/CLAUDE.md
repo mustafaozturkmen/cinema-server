@@ -70,7 +70,11 @@ server/     the server (application plugin, main = edu.boun.cinema.server.Main, 
     Outbox       bounded monitor queue + its writer thread (the only socket writer)
     EventBus     showtime → subscribers; publish() = offer() to each Outbox
     BookingService hold / confirm / release / cancel / snapshot (all locking lives here)
-    Catalog      seed data: movies, showtimes, 8×10 seat maps (ConcurrentHashMap)
+    Catalog      seed data (ConcurrentHashMap): 3 movies with theme keys —
+                 m1 Northbound (Arctic drama, 118 min, theme northbound, Hall 2),
+                 m2 Paper Moons (Animation, 92 min, theme paper-moons, Hall 1),
+                 m3 The Long Interval (Noir thriller, 126 min, theme long-interval, Hall 3);
+                 2–3 showtimes each; every hall uses Protocol.DEFAULT_PLAN (88 seats, curved-row plan)
     Showtime, Seat, Hold, Booking   domain; Seat holds a fair ReentrantReadWriteLock
     Sweeper      ScheduledExecutorService, every 1 s, frees expired holds
     Watchdog     ThreadMXBean.findDeadlockedThreads() every 2 s, prints the cycle
@@ -82,11 +86,19 @@ PROTOCOL.md the wire contract with cinema-app. Read it before touching the proto
 
 ## Protocol
 
-There is one TCP socket per client, carrying UTF-8 text lines that end with `\n`. Fields are separated by spaces and lists by commas. Every request carries a `reqId`, and the reply is `OK <reqId> …` or `ERR <reqId> <CODE> …`. Pushed updates have the form `EVENT <stId> <seq> <F|H|B> <seats>`. `PROTOCOL.md` has the full list.
+There is one TCP socket per client, carrying UTF-8 text lines that end with `\n`. Fields are separated by spaces and lists by commas. Every request carries a `reqId`, and the reply is `OK <reqId> …` or `ERR <reqId> <CODE> …`. Pushed updates have the form `EVENT <stId> <seq> <F|H|B> <seats>`.
+
+A hall plan is rows joined by `/` (`X` = seat, `.` = gap). A seat id is the row letter plus the seat's position among that row's `X`s. `PROTOCOL.md` has the full list, including `RESUME` after a reconnect and the `RETRY` code.
 
 **Changing the protocol** means updating `PROTOCOL.md`, `protocol/.../Protocol.java` **and** `cinema-app/app/src/main/java/edu/boun/cinema/app/net/Protocol.java`, committed separately in each repo.
 
-**Known gap:** `RETRY` (rule 2) is not yet in `Protocol.Code` or `PROTOCOL.md`. Add it when implementing the locks.
+The UI (mockups at https://claude.ai/artifact/RkeVcCV1Z5hNCMZk67kazF) relies on four things from the server:
+- `MOVIES` sends each movie's **theme key**.
+- `SHOWTIMES` sends the **free-seat count** per showtime.
+- `SUBSCRIBE` sends the hall **plan string**.
+- Seat states include `M` (held by me) and `Y` (booked by me) for the requesting user.
+
+The hold TTL defaults to **30 s**, because the UI's countdown ring is designed around it (`--hold-ttl` changes it).
 
 ## Build and run (JDK 21, Gradle wrapper 9.9.3)
 
