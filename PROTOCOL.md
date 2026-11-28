@@ -98,3 +98,44 @@ S→C  BUSY                                         (session limit reached; the 
 | `SERVER_BUSY` | The server is overloaded (pool queue full). |
 | `RETRY` | A seat lock could not be taken within 500 ms. Nothing changed, so it is safe to send again. |
 | `INTERNAL_ERROR` | A bug on the server. The request had no effect. |
+
+## Notes (server implementation, 29 Nov)
+
+These are additive clarifications of the server's behaviour. Nothing above changed.
+
+**Ordering**
+- For a mutating request, the requester's connection gets the `OK`/`ERR` reply **before** the `EVENT` that the change causes. If that connection is subscribed, it then receives the `EVENT` for its own change too. Other connections, including other connections of the same user, only get the `EVENT`.
+- After `SUBSCRIBE`, no `EVENT` for that showtime arrives before the `OK` snapshot reply. Events with `seq` ≤ the snapshot's `seq` are never sent after it, so the next one has exactly `snapshot seq + 1`. Sending `SUBSCRIBE` again (for a re-sync) replaces the subscription.
+- `seq` starts at 0 for a fresh showtime, so the first change is seq 1.
+- An expired hold shows as `F` in a snapshot even before the sweeper runs. The sweeper's `EVENT … F` for it can then repeat `F` for a seat already shown free, which is harmless.
+- `EVENT … F` after a `RELEASE`, `CANCEL` or expiry lists only the seats that were actually freed.
+
+**Framing and errors**
+- Fields are separated by exactly one space. An empty field (e.g. a double space) makes the line malformed.
+- A line with no valid `reqId` (missing, longer than 36 characters, bad characters, or a line over 4 KB) gets `ERR - BAD_REQUEST`, with `-` in place of the reqId.
+- An empty line is ignored. It can be sent as a keep-alive.
+- `ERR` carries a detail only for `SEAT_UNAVAILABLE`: the blocked seats, comma-separated, in plan order.
+- An empty list reply has no trailing field, e.g. `OK <reqId>` from `MYBOOKINGS` when the user has no bookings.
+- `<hall>` in `SHOWTIMES` is percent-encoded free text, like titles: `Hall%202`.
+
+**Connections**
+- A connection that sends no `LOGIN`/`RESUME` within 15 s is closed. A logged-in connection that sends nothing for 5 minutes is closed; the app reconnects, `RESUME`s and `SUBSCRIBE`s again (an empty line every minute or so keeps it open).
+- When the user's **last** open connection closes or times out, their active holds are released (others see `EVENT … F`). Bookings are never released this way.
+- `BUSY` is sent as the only line when `--max-clients` sessions (default 256) are open, then the socket is closed. `SERVER_BUSY` is never sent at present, because the pool is sized to the session limit.
+- `LOGIN` on an already logged-in connection switches that connection to the new user. Every `LOGIN` issues a new token; old tokens stay valid until the server restarts.
+
+**Holds, bookings and ids**
+- `<token>` is a random UUID. `<holdId>` is `h<n>` and `<bookingId>` is `b<n>`. They are sequential so the server log reads well, but every request is checked against the token's user, so a guessed id only gets `NOT_OWNER`.
+- `ttlMs` in the `HOLD` reply is the full hold TTL (30000 by default; `--hold-ttl` changes it).
+- `HOLD` checks run in this order: an empty list or empty item gives `BAD_REQUEST`, an unknown showtime gives `NOT_FOUND`, more than 6 seats gives `TOO_MANY_SEATS`, duplicate seats give `BAD_REQUEST`, an unknown seat gives `NOT_FOUND`, then `HOLD_EXISTS`, then `RETRY` or `SEAT_UNAVAILABLE`.
+- `HOLD_EXISTS` applies while the user's hold in that showtime is still valid (not expired), across all of the user's connections. Any of the user's connections may `CONFIRM` or `RELEASE` it.
+- `CONFIRM` of an expired hold gives `HOLD_EXPIRED`. `CONFIRM` of a released or already confirmed hold gives `NOT_FOUND`.
+- `RELEASE` of an expired or already released hold gives `OK` (no change, no `EVENT`). `RELEASE` of a confirmed hold gives `NOT_FOUND`; use `CANCEL`.
+- `CANCEL` of an already cancelled booking gives `NOT_FOUND`.
+- `UNSUBSCRIBE` of an unknown showtime gives `NOT_FOUND`. Of a showtime the connection is not subscribed to, it gives `OK`.
+- `SHOWTIMES` lists a movie's showtimes by start time. `freeSeats` is counted on a consistent snapshot.
+
+**Idempotency**
+- Replies to `HOLD`, `CONFIRM`, `RELEASE` and `CANCEL` are cached per (user, reqId) for 10 minutes, across connections, so a retry after `RESUME` on a new connection gets the cached reply.
+- The cached reply is returned unchanged, including the original `ttlMs` of a `HOLD`, even if the resent line has different arguments.
+- `RETRY` and `INTERNAL_ERROR` replies are not cached. Resending the same reqId runs the request again.
