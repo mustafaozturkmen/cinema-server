@@ -1,0 +1,41 @@
+package edu.boun.cinema.server;
+
+import java.util.List;
+
+/** A temporary claim (lease) on 1-6 seats of one showtime. */
+final class Hold {
+    enum Status { PENDING, ACTIVE, CONFIRMED, RELEASED, EXPIRED }
+
+    final String id;          // null for the PENDING placeholder used to claim the per-user slot
+    final String user;
+    final Showtime showtime;
+    final int[] seats;        // ascending seat indexes
+    final List<String> seatIds;
+    final long expiresAt;     // server epoch ms
+    /** Written only while holding the write locks of all of this hold's seats; volatile for lock-free reads. */
+    volatile Status status;
+
+    Hold(String id, String user, Showtime showtime, int[] seats, List<String> seatIds, long expiresAt, Status status) {
+        this.id = id;
+        this.user = user;
+        this.showtime = showtime;
+        this.seats = seats;
+        this.seatIds = seatIds;
+        this.expiresAt = expiresAt;
+        this.status = status;
+    }
+
+    static Hold placeholder(String user, Showtime st) {
+        return new Hold(null, user, st, new int[0], List.of(), Long.MAX_VALUE, Status.PENDING);
+    }
+
+    /** Blocks another HOLD by the same user in this showtime (H-06). */
+    boolean isLive(long now) {
+        Status s = status;
+        return s == Status.PENDING || (s == Status.ACTIVE && now < expiresAt);
+    }
+
+    String userKey() { return userKey(user, showtime.id); }
+
+    static String userKey(String user, String stId) { return user + '\u0000' + stId; }
+}
