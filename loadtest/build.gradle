@@ -1,0 +1,5 @@
+plugins { id 'application' }
+
+dependencies { implementation project(':protocol') }
+
+application { mainClass = 'edu.boun.cinema.loadtest.Main' }

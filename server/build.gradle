@@ -1,0 +1,22 @@
+plugins { id 'application' }
+
+dependencies {
+    implementation project(':protocol')
+    testImplementation platform('org.junit:junit-bom:5.13.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+application { mainClass = 'edu.boun.cinema.server.Main' }
+
+test {
+    useJUnitPlatform()
+    jvmArgs '-ea'
+    testLogging { events 'passed', 'failed', 'skipped' }
+}
+
+jar {
+    manifest { attributes 'Main-Class': application.mainClass }
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
