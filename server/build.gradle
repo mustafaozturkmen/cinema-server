@@ -10,9 +10,23 @@ dependencies {
 application { mainClass = 'edu.boun.cinema.server.Main' }
 
 test {
-    useJUnitPlatform()
+    useJUnitPlatform { excludeTags 'demo' }       // demo tests deadlock/double-book on purpose
+    jvmArgs '-ea'                                  // lockset asserts in BookingService
+    maxHeapSize = '512m'
+    systemProperty 'cinema.log', 'quiet'
+    testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat = 'full' }
+}
+
+// ./gradlew :server:demoTest  -- shows that --unordered deadlocks and --unsafe double-books
+tasks.register('demoTest', Test) {
+    description = 'Runs the @Tag("demo") tests of the broken demo modes.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { includeTags 'demo' }
     jvmArgs '-ea'
-    testLogging { events 'passed', 'failed', 'skipped' }
+    systemProperty 'cinema.log', 'quiet'
+    testLogging { events 'passed', 'failed', 'skipped'; showStandardStreams = true }
 }
 
 jar {
