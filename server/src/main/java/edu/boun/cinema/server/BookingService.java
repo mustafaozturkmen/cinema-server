@@ -15,6 +15,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Lock;
+import java.util.function.Consumer;
 
 /**
  * The only place that changes seat state (rule 1). Every operation:
@@ -26,10 +27,10 @@ public final class BookingService {
     public static final long LOCK_TIMEOUT_MS = 500;
 
     /** Outcome of a mutating operation. {@code error == null} means OK. */
-    public record Result(Code error, String id, List<String> seats, long seq) {
-        static Result ok(String id, List<String> seats, long seq) { return new Result(null, id, seats, seq); }
-        static Result err(Code c) { return new Result(c, null, List.of(), 0); }
-        static Result err(Code c, List<String> seats) { return new Result(c, null, seats, 0); }
+    public record Result(Code error, String id, List<String> seats, long seq, Event event) {
+        static Result ok(String id, List<String> seats, Event ev) { return new Result(null, id, seats, ev == null ? 0 : ev.seq(), ev); }
+        static Result err(Code c) { return new Result(c, null, List.of(), 0, null); }
+        static Result err(Code c, List<String> seats) { return new Result(c, null, seats, 0, null); }
         public boolean ok() { return error == null; }
     }
 
@@ -68,10 +69,13 @@ public final class BookingService {
 
     // ---------------------------------------------------------------- operations
 
-    public Result hold(String user, String stId, List<String> seatIds) {
+    public Result hold(String user, String stId, List<String> seatIds) { return hold(user, stId, seatIds, null); }
+
+    /** {@code beforePublish} sees the result after unlocking and before the event goes out (the requester's reply is queued first). */
+    public Result hold(String user, String stId, List<String> seatIds, Consumer<Result> beforePublish) {
         Result r = doHold(user, stId, seatIds);
         log("HOLD " + stId + " " + String.join(",", seatIds) + " by " + user, r);
-        return r;
+        return finish(r, beforePublish);
     }
 
     private Result doHold(String user, String stId, List<String> seatIds) {
@@ -124,7 +128,7 @@ public final class BookingService {
                     committed = true;
                     long seq = st.seq.incrementAndGet();        // L10 sequencer: seq assigned under the locks
                     ev = new Event(st.id, seq, Protocol.HELD, h.seatIds);
-                    res = Result.ok(h.id, h.seatIds, seq);
+                    res = Result.ok(h.id, h.seatIds, ev);
                 }
             } finally {
                 unlock(locked);
@@ -132,14 +136,16 @@ public final class BookingService {
         } finally {
             if (!committed) userHolds.remove(key, slot);
         }
-        if (ev != null) sink.publish(ev);                      // after unlocking (rule 4)
         return res;
     }
 
-    public Result confirm(String user, String holdId) {
+    public Result confirm(String user, String holdId) { return confirm(user, holdId, null); }
+
+    /** {@code beforePublish} sees the result after unlocking and before the event goes out (the requester's reply is queued first). */
+    public Result confirm(String user, String holdId, Consumer<Result> beforePublish) {
         Result r = doConfirm(user, holdId);
         log("CONFIRM " + holdId + " by " + user, r);
-        return r;
+        return finish(r, beforePublish);
     }
 
     private Result doConfirm(String user, String holdId) {
@@ -157,7 +163,7 @@ public final class BookingService {
                 res = Result.err(Code.NOT_FOUND);
             } else if (s == Hold.Status.EXPIRED || now >= h.expiresAt) {
                 ev = expireLocked(h);                           // C-09: decided once, under the lock, by server time
-                res = Result.err(Code.HOLD_EXPIRED);
+                res = new Result(Code.HOLD_EXPIRED, null, List.of(), ev == null ? 0 : ev.seq(), ev);
             } else {
                 if (mode == LockMode.UNSAFE) Thread.yield();    // DEMO --unsafe
                 long n = bookingIds.incrementAndGet();
@@ -173,19 +179,21 @@ public final class BookingService {
                 bookings.put(b.id, b);
                 long seq = h.showtime.seq.incrementAndGet();
                 ev = new Event(h.showtime.id, seq, Protocol.BOOKED, h.seatIds);
-                res = Result.ok(b.id, h.seatIds, seq);
+                res = Result.ok(b.id, h.seatIds, ev);
             }
         } finally {
             unlock(locked);
         }
-        if (ev != null) sink.publish(ev);
         return res;
     }
 
-    public Result release(String user, String holdId) {
+    public Result release(String user, String holdId) { return release(user, holdId, null); }
+
+    /** {@code beforePublish} sees the result after unlocking and before the event goes out (the requester's reply is queued first). */
+    public Result release(String user, String holdId, Consumer<Result> beforePublish) {
         Result r = doRelease(user, holdId);
         log("RELEASE " + holdId + " by " + user, r);
-        return r;
+        return finish(r, beforePublish);
     }
 
     private Result doRelease(String user, String holdId) {
@@ -205,30 +213,28 @@ public final class BookingService {
             if (s == Hold.Status.CONFIRMED) {
                 res = Result.err(Code.NOT_FOUND);               // it is a booking now; use CANCEL
             } else if (s != Hold.Status.ACTIVE) {
-                res = Result.ok(null, List.of(), 0);            // already released/expired: nothing to do
+                res = Result.ok(null, List.of(), null);            // already released/expired: nothing to do
             } else {
                 List<String> freed = freeSeatsOf(h, locked);
                 h.status = Hold.Status.RELEASED;
                 active.remove(h);
                 userHolds.remove(h.userKey(), h);
-                long seq = 0;
-                if (!freed.isEmpty()) {
-                    seq = h.showtime.seq.incrementAndGet();
-                    ev = new Event(h.showtime.id, seq, Protocol.FREE, freed);
-                }
-                res = Result.ok(null, freed, seq);
+                if (!freed.isEmpty()) ev = new Event(h.showtime.id, h.showtime.seq.incrementAndGet(), Protocol.FREE, freed);
+                res = Result.ok(null, freed, ev);
             }
         } finally {
             unlock(locked);
         }
-        if (ev != null) sink.publish(ev);
         return res;
     }
 
-    public Result cancel(String user, String bookingId) {
+    public Result cancel(String user, String bookingId) { return cancel(user, bookingId, null); }
+
+    /** {@code beforePublish} sees the result after unlocking and before the event goes out (the requester's reply is queued first). */
+    public Result cancel(String user, String bookingId, Consumer<Result> beforePublish) {
         Result r = doCancel(user, bookingId);
         log("CANCEL " + bookingId + " by " + user, r);
-        return r;
+        return finish(r, beforePublish);
     }
 
     private Result doCancel(String user, String bookingId) {
@@ -248,27 +254,29 @@ public final class BookingService {
                     if (s.state() == SeatState.BOOKED && b.id.equals(s.bookingId())) { guard(s); s.markFree(); freed.add(s.id); }
                 }
                 b.cancelled = true;
-                long seq = 0;
-                if (!freed.isEmpty()) {
-                    seq = b.showtime.seq.incrementAndGet();
-                    ev = new Event(b.showtime.id, seq, Protocol.FREE, sortIds(b.showtime, freed));
-                }
-                res = Result.ok(null, freed, seq);
+                if (!freed.isEmpty()) ev = new Event(b.showtime.id, b.showtime.seq.incrementAndGet(), Protocol.FREE, sortIds(b.showtime, freed));
+                res = Result.ok(null, freed, ev);
             }
         } finally {
             unlock(locked);
         }
-        if (ev != null) sink.publish(ev);
         return res;
     }
 
     /** Disconnect cleanup: release every active hold of {@code user}. Returns how many were released. */
+    private Result finish(Result r, Consumer<Result> beforePublish) {
+        if (beforePublish != null) beforePublish.accept(r);
+        if (r.event() != null) sink.publish(r.event());         // after unlocking (rule 4)
+        return r;
+    }
+
     public int releaseAllHolds(String user, String why) {
         int n = 0;
         for (Hold h : active) {
             if (!h.user.equals(user)) continue;
             Result r = releaseHold(h);
             log("RELEASE " + h.id + " (" + why + ") by " + user, r);
+            finish(r, null);
             if (r.ok() && r.seq() > 0) n++;
         }
         return n;
