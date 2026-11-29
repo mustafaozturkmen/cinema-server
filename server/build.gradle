@@ -17,6 +17,20 @@ test {
     testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat = 'full' }
 }
 
+// ./gradlew :server:fullTest  -- the same tests at full strength (T-02 200 threads, T-03 10 000 iterations, ...)
+tasks.register('fullTest', Test) {
+    description = 'Runs the default tests with full-strength sizes (-Dcinema.full=true).'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { excludeTags 'demo' }
+    jvmArgs '-ea'
+    maxHeapSize = '512m'
+    systemProperty 'cinema.log', 'quiet'
+    systemProperty 'cinema.full', 'true'
+    testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat = 'full' }
+}
+
 // ./gradlew :server:demoTest  -- shows that --unordered deadlocks and --unsafe double-books
 tasks.register('demoTest', Test) {
     description = 'Runs the @Tag("demo") tests of the broken demo modes.'
