@@ -56,7 +56,8 @@ S→C  OK <reqId>
 C→S  HOLD <reqId> <stId> <seatId>,...             (1–6 distinct seats; any order, the server sorts them)
 S→C  OK <reqId> <holdId> <ttlMs>
      ERR <reqId> SEAT_UNAVAILABLE <seatId>,...    (the seats that blocked it; nothing is held)
-     ERR <reqId> HOLD_EXISTS | TOO_MANY_SEATS | NOT_FOUND | BAD_REQUEST | RETRY
+     ERR <reqId> HOLD_EXISTS <holdId>:<msLeft>:<seatId>;<seatId>...   (the user's live hold here; detail omitted while it is being created)
+     ERR <reqId> TOO_MANY_SEATS | NOT_FOUND | BAD_REQUEST | RETRY
 
 C→S  CONFIRM <reqId> <holdId>
 S→C  OK <reqId> <bookingId>      | ERR <reqId> HOLD_EXPIRED | NOT_OWNER | NOT_FOUND
@@ -89,7 +90,7 @@ S→C  BUSY                                         (session limit reached; the 
 |---|---|
 | `SEAT_UNAVAILABLE` | At least one requested seat is not free. The detail lists them. |
 | `HOLD_EXPIRED` | The hold timed out before `CONFIRM` arrived. |
-| `HOLD_EXISTS` | The user already holds seats in this showtime. |
+| `HOLD_EXISTS` | The user already holds seats in this showtime. The detail names that hold, so another of the user's phones can show its countdown and `CONFIRM` or `RELEASE` it. |
 | `NOT_OWNER` | The hold or booking belongs to another user. |
 | `NOT_FOUND` | Unknown movie, showtime, seat, hold or booking. |
 | `TOO_MANY_SEATS` | More than 6 seats in one `HOLD`. |

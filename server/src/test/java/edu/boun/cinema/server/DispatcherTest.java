@@ -124,7 +124,24 @@ class DispatcherTest {
         Snapshot snap = svc.snapshot(catalog.showtime("st1"));
         assertEquals(1, snap.count(SeatState.HELD));
         assertEquals(1, catalog.showtime("st1").seq());
-        assertEquals("ERR r3 HOLD_EXISTS", call(a, "HOLD r3 st1 E6"), "a new reqId runs again");
+        String r3 = call(a, "HOLD r3 st1 E6");
+        assertTrue(r3.matches("ERR r3 HOLD_EXISTS h\\d+:30000:E5"), "a new reqId runs again: " + r3);
+    }
+
+    /** T-40: the same user's second phone learns the live hold from HOLD_EXISTS and can confirm it. */
+    @Test
+    void t40_secondPhoneConfirmsHoldFromHoldExists() {
+        Session phone1 = login("alice");
+        String token = call(phone1, "LOGIN l2 alice").substring(6);
+        Session phone2 = new Session(64);
+        assertEquals("OK r0 alice", call(phone2, "RESUME r0 " + token));
+        String held = call(phone1, "HOLD r1 st1 E5,E6");
+        String holdId = held.split(" ")[2];
+        clock.advance(4_000);
+        String r = call(phone2, "HOLD r2 st1 F1");
+        assertEquals("ERR r2 HOLD_EXISTS " + holdId + ":26000:E5;E6", r);
+        String confirmed = call(phone2, "CONFIRM r3 " + holdId);
+        assertTrue(confirmed.matches("OK r3 b\\d+"), confirmed);
     }
 
     /** Reconnect race: cleanup of the old connection must not release a hold made by a connection attached after it. */

@@ -97,7 +97,8 @@ public final class BookingService {
         while (true) {
             Hold cur = userHolds.putIfAbsent(key, slot);
             if (cur == null) break;
-            if (cur.isLive(clock.millis())) return Result.err(Code.HOLD_EXISTS);
+            // T-40: name the live hold so the user's other phone can CONFIRM/RELEASE it (null while still PENDING).
+            if (cur.isLive(clock.millis())) return new Result(Code.HOLD_EXISTS, cur.id, cur.seatIds, 0, null);
             userHolds.remove(key, cur);                         // stale: expired or finished
         }
 
@@ -275,6 +276,12 @@ public final class BookingService {
 
     /** Highest hold number issued so far; holds created later have a larger number. */
     public long holdWatermark() { return holdIds.get(); }
+
+    /** Milliseconds left on a hold (0 when unknown or expired). */
+    public long remainingMs(String holdId) {
+        Hold h = holdId == null ? null : holds.get(holdId);
+        return h == null ? 0 : Math.max(0, h.expiresAt - clock.millis());
+    }
 
     /**
      * Releases the user's holds numbered up to {@code maxHoldNo}. Disconnect cleanup passes the watermark taken

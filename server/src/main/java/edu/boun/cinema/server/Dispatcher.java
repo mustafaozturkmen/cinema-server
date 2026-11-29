@@ -202,7 +202,10 @@ final class Dispatcher {
 
     private String format(String reqId, String cmd, Result r) {
         if (!r.ok()) {
-            return r.error() == Code.SEAT_UNAVAILABLE ? err(reqId, r.error(), String.join(",", r.seats())) : err(reqId, r.error());
+            if (r.error() == Code.SEAT_UNAVAILABLE) return err(reqId, r.error(), String.join(",", r.seats()));
+            if (r.error() == Code.HOLD_EXISTS && r.id() != null)   // T-40: "<holdId>:<msLeft>:<seat>;<seat>..."
+                return err(reqId, r.error(), r.id() + ":" + booking.remainingMs(r.id()) + ":" + String.join(";", r.seats()));
+            return err(reqId, r.error());
         }
         return switch (cmd) {
             case Protocol.HOLD -> ok(reqId, r.id() + " " + booking.holdTtlMs());
