@@ -2,6 +2,7 @@ package edu.boun.cinema.server;
 
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.LongSupplier;
 
 /** Tokens issued at LOGIN, and how many open connections each user has. */
 final class SessionRegistry {
@@ -19,14 +20,18 @@ final class SessionRegistry {
 
     void attach(String user) { online.merge(user, 1, Integer::sum); }
 
-    /** Returns true when this was the user's last open connection (then their holds are released). */
-    boolean detach(String user) {
-        boolean[] last = {false};
+    /**
+     * Returns the hold watermark taken atomically with the count reaching 0, or -1 if the user still has
+     * another connection. The watermark is read inside compute(), so any later attach() for this user (and
+     * every hold its connection makes) is ordered after it: cleanup can't release a hold from a reconnect.
+     */
+    long detach(String user, LongSupplier holdWatermark) {
+        long[] mark = {-1};
         online.computeIfPresent(user, (u, n) -> {     // atomic per key
-            if (n <= 1) { last[0] = true; return null; }
+            if (n <= 1) { mark[0] = holdWatermark.getAsLong(); return null; }
             return n - 1;
         });
-        return last[0];
+        return mark[0];
     }
 
     int connectionsOf(String user) { return online.getOrDefault(user, 0); }

@@ -103,8 +103,9 @@ final class Dispatcher {
     }
 
     private void leave(String user, String why) {
-        if (sessions.detach(user)) {
-            int n = booking.releaseAllHolds(user, why);
+        long mark = sessions.detach(user, booking::holdWatermark);
+        if (mark >= 0) {
+            int n = booking.releaseAllHolds(user, why, mark);
             if (n > 0) Log.info("released " + n + " hold(s) of " + user + " (" + why + ", no other open session)");
         }
     }

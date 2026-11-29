@@ -127,6 +127,19 @@ class DispatcherTest {
         assertEquals("ERR r3 HOLD_EXISTS", call(a, "HOLD r3 st1 E6"), "a new reqId runs again");
     }
 
+    /** Reconnect race: cleanup of the old connection must not release a hold made by a connection attached after it. */
+    @Test
+    void disconnectCleanupKeepsHoldsFromLaterReconnect() {
+        sessions.attach("alice");
+        assertTrue(svc.hold("alice", "st1", List.of("A1")).ok());                // made before the disconnect
+        long mark = sessions.detach("alice", svc::holdWatermark);              // last connection gone
+        assertTrue(mark >= 0);
+        sessions.attach("alice");                                              // phone reconnects at once ...
+        assertTrue(svc.hold("alice", "st2", List.of("B1")).ok());               // ... and holds in another showtime
+        assertEquals(1, svc.releaseAllHolds("alice", "disconnect", mark), "only the pre-disconnect hold goes");
+        assertEquals(1, svc.activeHoldCount(), "the reconnected phone's hold survives");
+    }
+
     /** T-06: the same CONFIRM reqId from 2 threads at once runs once; both get the same bookingId. */
     @Test
     @Timeout(30)

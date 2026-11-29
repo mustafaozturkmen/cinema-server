@@ -271,10 +271,20 @@ public final class BookingService {
         return r;
     }
 
-    public int releaseAllHolds(String user, String why) {
+    public int releaseAllHolds(String user, String why) { return releaseAllHolds(user, why, Long.MAX_VALUE); }
+
+    /** Highest hold number issued so far; holds created later have a larger number. */
+    public long holdWatermark() { return holdIds.get(); }
+
+    /**
+     * Releases the user's holds numbered up to {@code maxHoldNo}. Disconnect cleanup passes the watermark taken
+     * when the user's last connection detached, so a hold made by a connection that attached afterwards survives.
+     */
+    public int releaseAllHolds(String user, String why, long maxHoldNo) {
         int n = 0;
         for (Hold h : active) {
             if (!h.user.equals(user)) continue;
+            if (Long.parseLong(h.id.substring(1)) > maxHoldNo) continue;   // made after the disconnect: keep it
             Result r = releaseHold(h);
             log("RELEASE " + h.id + " (" + why + ") by " + user, r);
             finish(r, null);
