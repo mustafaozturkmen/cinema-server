@@ -31,6 +31,7 @@ tasks.register('demoTest', Test) {
 
 jar {
     manifest { attributes 'Main-Class': application.mainClass }
+    dependsOn configurations.runtimeClasspath
     from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
