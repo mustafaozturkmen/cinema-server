@@ -3,3 +3,11 @@ plugins { id 'application' }
 dependencies { implementation project(':protocol') }
 
 application { mainClass = 'edu.boun.cinema.loadtest.Main' }
+
+// fat jar: java -jar loadtest/build/libs/loadtest.jar race --bots 200
+jar {
+    manifest { attributes 'Main-Class': application.mainClass }
+    dependsOn configurations.runtimeClasspath
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
