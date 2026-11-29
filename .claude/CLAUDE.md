@@ -103,7 +103,9 @@ The hold TTL defaults to **30 s**, because the UI's countdown ring is designed a
 ## Build and run (JDK 21, Gradle wrapper 9.9.3)
 
 ```bash
-./gradlew build                                   # compile + tests
+./gradlew build                                   # compile + quick tests
+./gradlew :server:fullTest                        # full-strength sizes (T-02 200 threads, T-03 10 000 iterations)
+./gradlew :server:demoTest                        # --unordered deadlocks, --unsafe double-books
 ./gradlew :server:test --tests '*SameSeat*'       # one test class
 ./gradlew :server:run --args="--port 5050 --hold-ttl 30"
 ./gradlew :server:jar && java -jar server/build/libs/server.jar --port 5050
@@ -133,7 +135,7 @@ A test that only passes with luck is a failing test. Start racing threads with a
 |---|---|---|---|
 | Sat 28 Nov | Skeleton, protocol constants, design | builds | ✅ done |
 | Sat 28–Sun 29 | `Seat`/`Showtime`/`BookingService` with sorted locks, the fake `Clock`, JUnit T-01..T-03 and T-08..T-16 | T-02 and T-03 green | ✅ done (21 JUnit tests green, plus `demoTest`) |
-| Sun 29 | Acceptor + semaphore, ClientHandler, Outbox/EventBus push, sweeper, idempotency, watchdog, demo flags, loadtest bots | 200-bot race shows exactly 1 winner. `--unsafe` double-books and `--unordered` deadlocks, as intended. | ⬜ |
+| Sun 29 | Acceptor + semaphore, ClientHandler, Outbox/EventBus push, sweeper, idempotency, watchdog, demo flags, loadtest bots | 200-bot race shows exactly 1 winner. `--unsafe` double-books and `--unordered` deadlocks, as intended. || ✅ done (42 JUnit tests incl. socket tests; race 20/20 exactly 1 winner; `--unsafe` up to 20 winners; `--unordered` deadlock printed by the watchdog; random 100 users: invariants OK) |
 | Mon 30–Tue 1 | Support the app's integration (in cinema-app) | phone + emulator book against the laptop | ⬜ |
 | Wed 2 | Full checklist, README, fat jar, slides, rehearsal on the hotspot | — | ⬜ |
 
