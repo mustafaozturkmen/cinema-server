@@ -7,7 +7,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/** Entry point: java -jar server.jar [--port N] [--max-clients N] [--hold-ttl S] [--unsafe | --unordered] */
+/** Entry point: java -jar server.jar [--port N] [--max-clients N] [--hold-ttl S] [--unsafe | --unordered] [--quiet] */
 public final class Main {
     private Main() {}
 
@@ -42,6 +42,7 @@ public final class Main {
                 case "--hold-ttl" -> cfg.holdTtlMs = intArg(args, ++i, a, 1, 86_400) * 1000L;
                 case "--unsafe" -> cfg.mode = mode(cfg, LockMode.UNSAFE);
                 case "--unordered" -> cfg.mode = mode(cfg, LockMode.UNORDERED);
+                case "--quiet" -> Log.quiet = true;              // no per-request log lines (long load tests)
                 case "-h", "--help" -> { usage(); System.exit(0); }
                 default -> throw new IllegalArgumentException("unknown flag " + a);
             }
@@ -72,7 +73,8 @@ public final class Main {
                   --max-clients N   session limit; client N+1 gets BUSY (default 256)
                   --hold-ttl S      hold timeout in seconds (default 30)
                   --unsafe          DEMO ONLY: no seat locks (double booking)
-                  --unordered       DEMO ONLY: locks in tap order, no timeout (deadlock)""");
+                  --unordered       DEMO ONLY: locks in tap order, no timeout (deadlock)
+                  --quiet           log only warnings, deadlocks and stats (for long load tests)""");
     }
 
     private static List<String[]> lanAddresses() {
