@@ -12,6 +12,7 @@ public final class Booking {
     final List<String> seatIds;
     /** Written only under the write locks of all of this booking's seats. */
     volatile boolean cancelled;
+    volatile long cancelledAt;
 
     Booking(String id, long number, String user, Showtime showtime, int[] seats, List<String> seatIds) {
         this.id = id;

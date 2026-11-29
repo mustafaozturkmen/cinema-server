@@ -18,6 +18,8 @@ final class IdempotencyCache {
     private record Entry(CompletableFuture<String> reply, long createdAt) {}
 
     static final long KEEP_MS = 10 * 60_000;        // S-09: entries expire so memory stays bounded
+    static final long KEEP_UNDER_PRESSURE_MS = 10_000;  // load tests: >20k entries, keep only 10 s (retries come within ~5 s)
+    static final int PRESSURE = 20_000;
 
     private final ConcurrentHashMap<String, Entry> map = new ConcurrentHashMap<>();
     private final Clock clock;
@@ -55,7 +57,7 @@ final class IdempotencyCache {
     }
 
     int purgeOld() {
-        long cutoff = clock.millis() - KEEP_MS;
+        long cutoff = clock.millis() - (map.size() > PRESSURE ? KEEP_UNDER_PRESSURE_MS : KEEP_MS);
         int before = map.size();
         map.values().removeIf(e -> e.createdAt < cutoff && e.reply.isDone());
         return before - map.size();

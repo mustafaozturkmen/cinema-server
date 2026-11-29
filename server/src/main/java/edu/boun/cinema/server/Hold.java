@@ -14,6 +14,8 @@ final class Hold {
     final long expiresAt;     // server epoch ms
     /** Written only while holding the write locks of all of this hold's seats; volatile for lock-free reads. */
     volatile Status status;
+    /** When status left ACTIVE (server ms); finished holds are purged after a while. */
+    volatile long finishedAt;
 
     Hold(String id, String user, Showtime showtime, int[] seats, List<String> seatIds, long expiresAt, Status status) {
         this.id = id;
@@ -23,6 +25,12 @@ final class Hold {
         this.seatIds = seatIds;
         this.expiresAt = expiresAt;
         this.status = status;
+    }
+
+    /** Caller holds the write locks of all of this hold's seats. */
+    void finish(Status s, long now) {
+        finishedAt = now;
+        status = s;
     }
 
     static Hold placeholder(String user, Showtime st) {

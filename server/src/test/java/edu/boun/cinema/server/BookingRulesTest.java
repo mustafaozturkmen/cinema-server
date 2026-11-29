@@ -199,6 +199,20 @@ class BookingRulesTest {
     }
 
     @Test
+    void finishedRecordsArePurgedAfterRetention() {
+        Result h = svc.hold("alice", "st1", seats("A1"));
+        Result live = svc.hold("bob", "st1", seats("A2"));
+        svc.release("alice", h.id());
+        Result b = svc.confirm("bob", live.id());
+        svc.cancel("bob", b.id());
+        assertEquals(0, svc.purgeFinished(), "kept for a while");
+        clock.advance(BookingService.KEEP_FINISHED_MS);
+        assertEquals(3, svc.purgeFinished(), "released hold, confirmed hold, cancelled booking");
+        assertEquals(Code.NOT_FOUND, svc.release("alice", h.id()).error());
+        assertNoViolations(svc);
+    }
+
+    @Test
     void holdIdsAndBookingIdsAreUnique() {
         Result a = svc.hold("alice", "st1", seats("A1"));
         Result b = svc.hold("bob", "st1", seats("A2"));

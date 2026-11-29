@@ -173,7 +173,7 @@ public final class BookingService {
                     assert mode == LockMode.UNSAFE || h.id.equals(seat.holdId()) : "live hold lost seat " + seat.id;
                     seat.markBooked(b.id);
                 }
-                h.status = Hold.Status.CONFIRMED;
+                h.finish(Hold.Status.CONFIRMED, now);
                 active.remove(h);
                 userHolds.remove(h.userKey(), h);
                 bookings.put(b.id, b);
@@ -216,7 +216,7 @@ public final class BookingService {
                 res = Result.ok(null, List.of(), null);            // already released/expired: nothing to do
             } else {
                 List<String> freed = freeSeatsOf(h, locked);
-                h.status = Hold.Status.RELEASED;
+                h.finish(Hold.Status.RELEASED, clock.millis());
                 active.remove(h);
                 userHolds.remove(h.userKey(), h);
                 if (!freed.isEmpty()) ev = new Event(h.showtime.id, h.showtime.seq.incrementAndGet(), Protocol.FREE, freed);
@@ -253,6 +253,7 @@ public final class BookingService {
                 for (Seat s : locked) {
                     if (s.state() == SeatState.BOOKED && b.id.equals(s.bookingId())) { guard(s); s.markFree(); freed.add(s.id); }
                 }
+                b.cancelledAt = clock.millis();
                 b.cancelled = true;
                 if (!freed.isEmpty()) ev = new Event(b.showtime.id, b.showtime.seq.incrementAndGet(), Protocol.FREE, sortIds(b.showtime, freed));
                 res = Result.ok(null, freed, ev);
@@ -305,11 +306,27 @@ public final class BookingService {
         return n;
     }
 
+    /** Finished records are kept this long, so a late CONFIRM still gets HOLD_EXPIRED rather than NOT_FOUND. */
+    static final long KEEP_FINISHED_MS = 5 * 60_000;
+    /** Under load-test pressure (many records), keep them only briefly so memory stays bounded. */
+    static final long KEEP_FINISHED_UNDER_PRESSURE_MS = 10_000;
+    static final int PRESSURE = 20_000;
+
+    /** Sweeper housekeeping: forget holds that are no longer ACTIVE and cancelled bookings. */
+    public int purgeFinished() {
+        long now = clock.millis();
+        long keep = holds.size() + bookings.size() > PRESSURE ? KEEP_FINISHED_UNDER_PRESSURE_MS : KEEP_FINISHED_MS;
+        int before = holds.size() + bookings.size();
+        holds.values().removeIf(h -> h.status != Hold.Status.ACTIVE && h.status != Hold.Status.PENDING && h.finishedAt <= now - keep);
+        bookings.values().removeIf(b -> b.cancelled && b.cancelledAt <= now - keep);
+        return before - holds.size() - bookings.size();
+    }
+
     /** Caller holds the write locks of all of h's seats. Frees the seats still carrying h's id. */
     private Event expireLocked(Hold h) {
         Seat[] seats = seatsOf(h.showtime, h.seats);
         List<String> freed = freeSeatsOf(h, seats);
-        h.status = Hold.Status.EXPIRED;
+        h.finish(Hold.Status.EXPIRED, clock.millis());
         active.remove(h);
         userHolds.remove(h.userKey(), h);
         if (freed.isEmpty()) return null;                       // every seat was already re-held (lazy expiry)

@@ -12,6 +12,7 @@ final class Sweeper implements AutoCloseable {
         exec.scheduleAtFixedRate(() -> {
             try {                                    // an exception would cancel the schedule
                 booking.sweepExpired();
+                booking.purgeFinished();
                 cache.purgeOld();
             } catch (RuntimeException e) {
                 Log.warn("sweeper error: " + e);
