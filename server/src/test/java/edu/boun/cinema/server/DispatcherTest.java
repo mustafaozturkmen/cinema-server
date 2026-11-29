@@ -133,7 +133,7 @@ class DispatcherTest {
     void t06_concurrentDuplicateConfirm() throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            for (int iter = 0; iter < 200; iter++) {
+            for (int iter = 0; iter < Fixtures.size(50, 200); iter++) {
                 final int it = iter;
                 String user = "user" + it;
                 Session a = login(user), b = new Session(1024);

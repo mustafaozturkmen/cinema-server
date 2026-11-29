@@ -12,6 +12,11 @@ final class Fixtures {
 
     static final long TTL = 30_000;
 
+    /** Quick sizes by default; full-strength sizes (slides/demo) with -Dcinema.full=true (./gradlew :server:fullTest). */
+    static final boolean FULL = Boolean.getBoolean("cinema.full");
+
+    static int size(int quick, int full) { return FULL ? full : quick; }
+
     /** Records every published event, in publish order. */
     static final class Events implements EventSink {
         final List<Event> list = new CopyOnWriteArrayList<>();

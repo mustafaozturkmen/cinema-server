@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Timeout;
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadMXBean;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -35,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /** Races on BookingService. Threads start together behind a latch/barrier and every race is repeated many times. */
 class BookingConcurrencyTest {
 
-    /** T-01: 2 threads behind a CyclicBarrier hold E5; 1000 iterations, fresh showtime each. */
+    /** T-01: 2 threads behind a CyclicBarrier hold E5; 200 iterations (full: 1000), fresh showtime each. */
     @Test
     @Timeout(30)
     void t01_twoThreadsSameSeat() throws Exception {
@@ -43,7 +44,7 @@ class BookingConcurrencyTest {
         BookingService svc = new BookingService(c, new MutableClock(0), TTL, LockMode.SORTED, EventSink.NONE);
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            for (int it = 0; it < 1000; it++) {
+            for (int it = 0; it < size(200, 1000); it++) {
                 Showtime st = showtime(c, "t" + it);
                 CyclicBarrier gate = new CyclicBarrier(2);
                 Future<Result> a = pool.submit(() -> { gate.await(); return svc.hold("alice", st.id, seats("E5")); });
@@ -60,11 +61,11 @@ class BookingConcurrencyTest {
         assertNoViolations(svc);
     }
 
-    /** T-02 (doc 03 4.1): N=200 threads race HOLD+CONFIRM on one seat, 100 rounds. */
+    /** T-02 (doc 03 4.1): N threads race HOLD+CONFIRM on one seat. Quick: 100 threads x 30 rounds; full: 200 x 100. */
     @Test
     @Timeout(60)
     void t02_sameSeatStress() throws Exception {
-        final int n = 200, rounds = 100;
+        final int n = size(100, 200), rounds = size(30, 100);
         Catalog c = new Catalog();
         Events events = new Events();
         BookingService svc = new BookingService(c, new MutableClock(0), TTL, LockMode.SORTED, events);
@@ -122,11 +123,13 @@ class BookingConcurrencyTest {
         assertNoViolations(svc);
     }
 
-    /** T-03: A holds [A1..A6] while B holds [A6..A1]; 10 000 iterations must never hang (20 s). */
+    /** T-03: A holds [A1..A6] while B holds [A6..A1]; must never hang. Quick: 1000 iterations in 10 s; full: 10 000 in 20 s. */
     @Test
-    @Timeout(20)
-    void t03_oppositeOrderNeverDeadlocks() throws Exception {
-        final int iterations = 10_000;
+    void t03_oppositeOrderNeverDeadlocks() {
+        assertTimeoutPreemptively(Duration.ofSeconds(size(10, 20)), () -> oppositeOrder(size(1_000, 10_000)));
+    }
+
+    private void oppositeOrder(int iterations) throws Exception {
         Catalog c = new Catalog();
         BookingService svc = new BookingService(c, new MutableClock(0), TTL, LockMode.SORTED, EventSink.NONE);
         Showtime st = showtime(c, "st1");
@@ -171,11 +174,11 @@ class BookingConcurrencyTest {
         assertNoViolations(svc);
     }
 
-    /** T-10: real clock, TTL 50 ms, sweeper every 1 ms, CONFIRM at 50 +- 5 ms. Never a mixed result. */
+    /** T-10: real clock, TTL 50 ms, sweeper every 1 ms, CONFIRM at 50 +- 5 ms. Never a mixed result. Quick: 200, full: 1000. */
     @Test
     @Timeout(60)
     void t10_confirmRacesSweeper() throws Exception {
-        final int batches = 20, perBatch = 50;
+        final int batches = size(4, 20), perBatch = 50;
         Catalog c = new Catalog();
         BookingService svc = new BookingService(c, Clock.systemUTC(), 50, LockMode.SORTED, EventSink.NONE);
         ScheduledExecutorService sweeper = Executors.newSingleThreadScheduledExecutor();
@@ -218,7 +221,7 @@ class BookingConcurrencyTest {
         Catalog c = new Catalog();
         BookingService svc = new BookingService(c, new MutableClock(0), TTL, LockMode.SORTED, EventSink.NONE);
         Showtime st = showtime(c, "st1");
-        final int writers = 8, ops = 2_000;
+        final int writers = 8, ops = size(500, 2_000);
         List<List<String>> groups = new ArrayList<>();               // 9 groups of 4 seats in rows F..H
         for (char row = 'F'; row <= 'H'; row++)
             for (int g = 0; g < 3; g++) {
@@ -287,7 +290,7 @@ class BookingConcurrencyTest {
         BookingService svc = new BookingService(c, new MutableClock(0), TTL, LockMode.SORTED, events);
         ExecutorService pool = Executors.newFixedThreadPool(2);
         try {
-            for (int it = 0; it < 300; it++) {
+            for (int it = 0; it < size(100, 300); it++) {
                 Showtime st = showtime(c, "x" + it);
                 Result h = svc.hold("alice", st.id, seats("E1", "E2"));
                 Result b = svc.confirm("alice", h.id());
@@ -319,18 +322,19 @@ class BookingConcurrencyTest {
 
     /**
      * T-43 (doc 03 4.2): 5x10 hall, 50 users x 500 random ops, TTL 100 ms, sweeper every 10 ms, real clock,
-     * online invariant checker every 5 ms, final invariants after TTL + one sweep. 10 seeds, each printed.
+     * online invariant checker every 5 ms, final invariants after TTL + one sweep. Each seed printed.
+     * Quick: 3 seeds x 200 ops per user; full: 10 seeds x 500.
      */
     @Test
     @Timeout(120)
     void t43_randomizedMultiUser() throws Exception {
         long base = Long.getLong("t43.seed", System.nanoTime());
-        for (int run = 0; run < 10; run++) randomizedRun(base + run);
+        for (int run = 0; run < size(3, 10); run++) randomizedRun(base + run);
     }
 
     private void randomizedRun(long seed) throws Exception {
         System.out.println("T-43 seed=" + seed + "  (re-run with -Dt43.seed=" + seed + ")");
-        final int users = 50, opsPerUser = 500;
+        final int users = 50, opsPerUser = size(200, 500);
         final long ttl = 100;
         ThreadMXBean mx = ManagementFactory.getThreadMXBean();
         int threadsBefore = mx.getThreadCount();

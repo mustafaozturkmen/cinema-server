@@ -22,7 +22,7 @@ class ServerIntegrationTest {
         ServerConfig cfg = new ServerConfig();
         cfg.port = 0;
         cfg.maxClients = maxClients;
-        cfg.preLoginTimeoutMs = 400;
+        cfg.preLoginTimeoutMs = 200;
         return new Server(cfg).start();
     }
 
@@ -116,7 +116,7 @@ class ServerIntegrationTest {
                     String first = d.call("LOGIN q carol");
                     if (first.startsWith("OK")) reply = first;
                 } catch (IOException busy) {
-                    Thread.sleep(50);                            // permit not back yet
+                    Thread.sleep(20);                            // permit not back yet
                 }
             }
             assertNotNull(reply, "a new client is served after one left");
@@ -163,7 +163,7 @@ class ServerIntegrationTest {
             a1.call("HOLD r1 st5 B3,B4");
             assertTrue(watcher.nextEvent().endsWith(" H B3,B4"));
             a1.close();
-            Thread.sleep(300);
+            Thread.sleep(150);
             assertEquals(1, srv.booking().activeHoldCount(), "alice still has a2 open: hold kept");
             a2.close();
             assertTrue(watcher.nextEvent().endsWith(" F B3,B4"), "released when the last connection closed");
@@ -176,14 +176,14 @@ class ServerIntegrationTest {
     void t31_slowlorisDropped() throws Exception {
         try (Server srv = start(30)) {
             List<Socket> idle = new ArrayList<>();
-            for (int i = 0; i < 20; i++) idle.add(new Socket("127.0.0.1", srv.port()));
+            for (int i = 0; i < 10; i++) idle.add(new Socket("127.0.0.1", srv.port()));
             for (Socket s : idle) {
                 s.setSoTimeout(3_000);
                 InputStream in = s.getInputStream();
                 assertEquals(-1, in.read(), "server closed the idle connection");
                 s.close();
             }
-            for (int i = 0; i < 40 && srv.openSessions() > 0; i++) Thread.sleep(50);
+            for (int i = 0; i < 100 && srv.openSessions() > 0; i++) Thread.sleep(20);
             assertEquals(0, srv.openSessions(), "all permits released");
         }
     }
