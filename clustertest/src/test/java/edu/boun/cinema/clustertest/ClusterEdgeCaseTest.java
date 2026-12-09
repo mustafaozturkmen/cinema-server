@@ -563,5 +563,20 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         await(Duration.ofSeconds(5), () -> noAnsi(cluster.node(2).tail(500)).contains("[S2 L="), "S2 log has '[S2 L=' lines");
     }
 
+    /** Spec §5: --quiet hides per-step lines but the dmutex stats are still printed (at the latest at shutdown). */
+    @Test
+    void quietKeepsStatsLine() throws Exception {
+        assumeRealCluster();
+        start(builder().extra("--quiet"));
+        Client a = client(1, "quiet");
+        holdId(a.call("HOLD", "st2", "A2"));
+        a.close();
+        Cluster c = cluster;
+        c.close();                                           // SIGTERM: stats at shutdown
+        String log = noAnsi(c.node(1).tail(2_000));
+        assertTrue(log.contains("dmutex stats"), "S1 log has no 'dmutex stats' line:\n" + log);
+        assertFalse(log.contains("ENTER CS"), "--quiet should hide per-step lines:\n" + log);
+    }
+
     private static String noAnsi(String s) { return s.replaceAll("\u001B\\[[0-9;]*m", ""); }
 }
