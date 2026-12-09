@@ -29,6 +29,7 @@ public final class Server implements AutoCloseable {
     private Thread acceptorThread;
     private Sweeper sweeper;
     private Watchdog watchdog;
+    private final Cluster cluster;                              // null unless --peers was given (C2)
     private volatile boolean closed;
 
     public Server(ServerConfig cfg) {
@@ -36,6 +37,8 @@ public final class Server implements AutoCloseable {
         this.catalog = Catalog.seed(cfg.clock);
         this.booking = new BookingService(catalog, cfg.clock, cfg.holdTtlMs, cfg.mode, bus);
         this.cache = new IdempotencyCache(cfg.clock);
+        this.cluster = cfg.clustered() ? new Cluster(cfg, booking) : null;
+        if (cluster != null) booking.attachCluster(cluster);
         this.dispatcher = new Dispatcher(catalog, booking, bus, sessions, cache);
         this.permits = new Semaphore(cfg.maxClients, true);
         // Fixed-size pool (L2/L4-2 thread-pool server). Idle threads time out so the thread count returns to baseline.
@@ -52,12 +55,14 @@ public final class Server implements AutoCloseable {
                 new ClientHandler(sock, dispatcher, cfg, () -> { live.remove(sock); permits.release(); }));
         acceptorThread = new Thread(acceptor, "acceptor");
         acceptorThread.start();
+        if (cluster != null) cluster.start();
         sweeper = new Sweeper(booking, cache, cfg.sweepIntervalMs);
         watchdog = new Watchdog(booking, this::stats, cfg.watchdogIntervalMs);
         return this;
     }
 
     public int port() { return serverSocket.getLocalPort(); }
+    public int peerPort() { return cluster == null ? -1 : cluster.peerPort(); }
     public BookingService booking() { return booking; }
     public Catalog catalog() { return catalog; }
     public int openSessions() { return cfg.maxClients - permits.availablePermits(); }
@@ -94,6 +99,7 @@ public final class Server implements AutoCloseable {
             Thread.currentThread().interrupt();
         }
         if (sweeper != null) sweeper.close();
+        if (cluster != null) cluster.close();
         if (watchdog != null) watchdog.close();
         Log.warn("server stopped");
     }
