@@ -87,4 +87,17 @@ class SingleNodeTest extends ClusterTestBase {
         cluster.node(1).start();
         assertTrue(client(1, "bob").call("MOVIES").startsWith("OK "));
     }
+
+    /** Harness check: SIGSTOP freezes a node (no reply), SIGCONT lets it answer the queued request. */
+    @Test
+    void pausedNodeAnswersAfterResume() throws Exception {
+        start(builder().singleNode());
+        Client a = client(1, "alice");
+        cluster.node(1).pause();
+        var f = pool.submit(() -> a.call("MOVIES"));
+        Thread.sleep(700);
+        assertFalse(f.isDone(), "a frozen node answered");
+        cluster.node(1).resume();
+        assertTrue(f.get(5, java.util.concurrent.TimeUnit.SECONDS).startsWith("OK "));
+    }
 }
