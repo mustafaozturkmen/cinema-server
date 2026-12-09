@@ -72,6 +72,11 @@ final class Cluster implements AutoCloseable {
 
         /** Starts the process and waits until its phone port accepts connections. */
         void start() throws IOException, InterruptedException {
+            launch();
+            awaitPort();
+        }
+
+        void launch() throws IOException {
             if (alive()) throw new IllegalStateException(name() + " already running");
             List<String> cmd = new ArrayList<>();
             cmd.add(Paths.get(System.getProperty("java.home"), "bin", "java").toString());
@@ -85,6 +90,9 @@ final class Cluster implements AutoCloseable {
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile()));
             proc = pb.start();
             ALL.add(proc);
+        }
+
+        void awaitPort() throws InterruptedException {
             long deadline = System.nanoTime() + START_TIMEOUT.toNanos();
             while (true) {
                 if (!proc.isAlive()) {
@@ -203,7 +211,10 @@ final class Cluster implements AutoCloseable {
         Cluster start() throws Exception {
             Cluster c = new Cluster(testName, n, cluster, holdTtl, dmutexTimeout, extra);
             try {
-                if (startAll) for (Node node : c.nodes) node.start();
+                if (startAll) {
+                    for (Node node : c.nodes) node.launch();         // all at once, then wait for each port
+                    for (Node node : c.nodes) node.awaitPort();
+                }
                 if (awaitReady && c.clusterMode) c.awaitWritable(Duration.ofSeconds(30));
                 return c;
             } catch (Throwable t) {
@@ -236,8 +247,12 @@ final class Cluster implements AutoCloseable {
                 while (true) {
                     last = c.call("HOLD", WARMUP_ST, seat);
                     if (last.startsWith("OK ")) {
-                        String r = c.call("RELEASE", last.split(" ")[2]);
-                        if (!r.startsWith("OK ")) fail(node + " warm-up RELEASE failed: " + r);
+                        String r;
+                        while (!(r = c.call("RELEASE", last.split(" ")[2])).startsWith("OK ")) {
+                            if (!r.contains(" RETRY") || System.nanoTime() > deadline)
+                                fail(node + " warm-up RELEASE failed: " + r + "\n" + node.tail(20));
+                            Thread.sleep(200);
+                        }
                         break;
                     }
                     if (!last.contains(" RETRY")) fail(node + " warm-up HOLD gave " + last + "\n" + node.tail(20));
