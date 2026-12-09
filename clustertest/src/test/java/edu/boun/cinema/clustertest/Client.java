@@ -34,12 +34,18 @@ final class Client implements AutoCloseable {
     static final SeatPlan PLAN = new SeatPlan(Protocol.DEFAULT_PLAN);
     private static final AtomicInteger IDS = new AtomicInteger();
 
-    record Event(String st, long seq, char state, List<String> seats, String line) {
-        static Event parse(String line) {
+    /** {@code idx} counts EVENT lines on this connection in arrival order (1, 2, ...). */
+    record Event(String st, long seq, char state, List<String> seats, String line, long idx) {
+        static Event parse(String line) { return parse(line, 0); }
+
+        static Event parse(String line, long idx) {
             String[] f = line.split(" ");
-            return new Event(f[1], Long.parseLong(f[2]), f[3].charAt(0), List.of(f[4].split(",")), line);
+            return new Event(f[1], Long.parseLong(f[2]), f[3].charAt(0), List.of(f[4].split(",")), line, idx);
         }
     }
+
+    private final java.util.concurrent.atomic.AtomicLong eventsSeen = new java.util.concurrent.atomic.AtomicLong();
+    private final Map<String, Long> eventMarkAtReply = new ConcurrentHashMap<>();
 
     record Snap(long seq, String plan, String states) {
         char state(String seat) { return states.charAt(PLAN.indexOf(seat)); }
@@ -72,9 +78,10 @@ final class Client implements AutoCloseable {
             String l;
             while ((l = in.readLine()) != null) {
                 if (l.startsWith("EVENT ")) {
-                    events.add(Event.parse(l));
+                    events.add(Event.parse(l, eventsSeen.incrementAndGet()));
                 } else if (l.startsWith("OK ") || l.startsWith("ERR ")) {
                     String[] f = l.split(" ", 3);
+                    eventMarkAtReply.put(f[1], eventsSeen.get());
                     CompletableFuture<String> fu = pending.remove(f[1]);
                     if (fu != null) fu.complete(l);
                     else other.add(l);
@@ -143,6 +150,9 @@ final class Client implements AutoCloseable {
         String[] f = r.split(" ");
         return new Snap(Long.parseLong(f[2]), f[3], f[4]);
     }
+
+    /** Number of EVENT lines that had arrived when the reply to {@code reqId} arrived. */
+    long eventMark(String reqId) { return eventMarkAtReply.getOrDefault(reqId, -1L); }
 
     /** SUBSCRIBE then UNSUBSCRIBE: a one-off look at the seat map. */
     Snap peek(String st) throws IOException {
