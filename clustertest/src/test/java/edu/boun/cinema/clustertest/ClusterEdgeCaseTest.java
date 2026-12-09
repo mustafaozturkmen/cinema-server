@@ -86,6 +86,31 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         assertFreeSeatsAgree();
     }
 
+    /** Other cluster sizes: 2 nodes (one peer) and 5 nodes, same-seat race and convergence. */
+    @Test
+    void twoNodeCluster() throws Exception { raceOnClusterOf(2); }
+
+    @Test
+    void fiveNodeCluster() throws Exception { raceOnClusterOf(5); }
+
+    private void raceOnClusterOf(int n) throws Exception {
+        start(builder().nodes(n));
+        List<Client> cs = new ArrayList<>();
+        for (int i = 1; i <= n; i++) for (int j = 0; j < 2; j++) cs.add(client(i, "n" + n + "c" + i + "x" + j));
+        for (int round = 0; round < 10; round++) {
+            String seat = seat(round);
+            List<Callable<String>> t = new ArrayList<>();
+            for (Client c : cs) t.add(() -> c.call("HOLD", "st7", seat));
+            List<String> r = together(t);
+            assertEquals(1, count(r, "OK"), n + " nodes, round " + round + ": " + r);
+            int w = ClusterSpecTest.indexOfOk(r);
+            assertTrue(cs.get(w).call("CONFIRM", holdId(r.get(w))).startsWith("OK "));
+        }
+        Client.Snap s = assertConverged("st7");
+        assertEquals(10, s.states().chars().filter(ch -> ch == 'B').count());
+        assertFreeSeatsAgree();
+    }
+
     /** A ring of overlapping pairs on 3 nodes: winners must be pairwise disjoint and all-or-nothing. */
     @Test
     void overlappingMultiSeatRingAcrossThreeNodes() throws Exception {
@@ -447,6 +472,48 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
             }
         }
         System.out.println("[load] successful holds: " + ok.get() + ", final seq " + fin.seq());
+    }
+
+    /** Re-SUBSCRIBE on every node while writes from all nodes go on: the first EVENT after each snapshot is seq + 1. */
+    @Test
+    void resubscribeDuringReplicatedWritesNextEventIsSnapshotPlusOne() throws Exception {
+        startCluster();
+        AtomicBoolean stop = new AtomicBoolean();
+        List<Future<?>> fs = new ArrayList<>();
+        for (int n = 1; n <= 3; n++) for (int i = 0; i < 2; i++) {
+            Client w = client(n, "rw" + n + "x" + i);
+            int base = (n - 1) * 24 + i * 12;
+            fs.add(pool.submit(() -> {
+                int k = 0;
+                while (!stop.get()) {
+                    String r = w.call("HOLD", "st6", seat(base + k++ % 12));
+                    if (r.startsWith("OK ")) {
+                        String rel;
+                        do { rel = w.call("RELEASE", holdId(r)); } while (rel.contains("RETRY"));
+                    }
+                }
+                return null;
+            }));
+        }
+        try {
+            for (int n = 1; n <= 3; n++) {
+                Client v = client(n, "resub" + n);
+                for (int i = 0; i < 15; i++) {
+                    String req = Client.newReqId();
+                    String r = v.callWithId(req, "SUBSCRIBE", "st6");
+                    assertTrue(r.startsWith("OK "), r);
+                    long snap = Long.parseLong(r.split(" ")[2]);
+                    long mark = v.eventMark(req);
+                    Client.Event e = v.awaitEvent(ev -> ev.idx() > mark && ev.st().equals("st6"), Duration.ofSeconds(10));
+                    assertNotNull(e, v.label + ": no EVENT after snapshot seq " + snap);
+                    assertEquals(snap + 1, e.seq(), v.label + ": first EVENT after snapshot " + snap + " was " + e.line());
+                }
+            }
+        } finally {
+            stop.set(true);
+        }
+        for (Future<?> f : fs) f.get(30, TimeUnit.SECONDS);
+        assertConverged("st6");
     }
 
     /** Six showtimes written at once from all nodes: each one ends consistent, none is starved. */
