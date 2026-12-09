@@ -138,6 +138,8 @@ final class Client implements AutoCloseable {
     // ------------------------------------------------------------ typed helpers
 
     String login(String username) throws IOException {
+        if (!Protocol.USERNAME.matcher(username).matches())
+            throw new AssertionError("test bug: username '" + username + "' breaks PROTOCOL.md (3-20 chars [A-Za-z0-9_])");
         String r = call("LOGIN", username);
         if (!r.startsWith("OK ")) fail(label + " LOGIN " + username + " -> " + r);
         this.user = username;

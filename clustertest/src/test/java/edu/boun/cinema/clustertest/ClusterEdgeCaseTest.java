@@ -324,6 +324,52 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         assertEquals("FHFHFB", "" + s.state("D1") + s.state("D2") + s.state("D3") + s.state("D4") + s.state("D5") + s.state("D6"));
     }
 
+    /**
+     * Read-your-writes across nodes, no sleeps: once a client has an OK from node A, the very next request on node B
+     * must see the change (writes and reads alike). 300 iterations over all ordered node pairs.
+     */
+    @Test
+    void readYourWritesAcrossNodesImmediately() throws Exception {
+        startCluster();
+        Client[] u = {null, client(1, "ryw_user"), client(2, "ryw_user"), client(3, "ryw_user")};
+        Client[] v = {null, client(1, "ryw_view1"), client(2, "ryw_view2"), client(3, "ryw_view3")};
+        int[][] pairs = {{1, 2}, {2, 3}, {3, 1}, {1, 3}, {3, 2}, {2, 1}};
+        for (int i = 0; i < 300; i++) {
+            int a = pairs[i % 6][0], b = pairs[i % 6][1];
+            String seat = seat(i), other = seat(i + 44), it = "iter " + i + " S" + a + "->S" + b + ": ";
+
+            String h = holdId(u[a].call("HOLD", "st1", seat));                       // HOLD on A
+            String r = u[b].call("HOLD", "st1", other);                              // -> HOLD same showtime on B
+            assertEquals("HOLD_EXISTS", Client.code(r), it + "HOLD on B after HOLD on A: " + r);
+            char st = v[b].peek("st1").state(seat);                                  // -> SUBSCRIBE on B
+            assertNotEquals('F', st, it + "SUBSCRIBE on B shows " + seat + " free right after HOLD OK on A");
+            String bk = u[b].call("CONFIRM", h);                                     // -> CONFIRM on B
+            assertTrue(bk.startsWith("OK "), it + "CONFIRM on B of a hold made on A: " + bk);
+            String booking = bk.split(" ")[2];
+
+            String item = booking + ":st1:" + seat;                                  // CONFIRM on B -> MYBOOKINGS on A
+            assertTrue(u[a].myBookings().contains(item), it + "MYBOOKINGS on S" + a + " lacks " + item + " confirmed on S" + b);
+            String c = u[a].call("CANCEL", booking);                                 // CONFIRM on B -> CANCEL on A
+            assertTrue(c.startsWith("OK "), it + "CANCEL on S" + a + " of a booking confirmed on S" + b + ": " + c);
+            assertEquals('F', v[b].peek("st1").state(seat), it + "SUBSCRIBE on S" + b + " right after CANCEL OK on S" + a);
+
+            String bk2 = u[a].call("CONFIRM", holdId(u[a].call("HOLD", "st2", seat)));   // CONFIRM on A
+            assertTrue(bk2.startsWith("OK "), it + bk2);
+            String b2 = bk2.split(" ")[2];
+            assertTrue(u[b].myBookings().contains(b2 + ":st2:" + seat), it + "MYBOOKINGS on B lacks " + b2 + " confirmed on A");
+            String c2 = u[b].call("CANCEL", b2);                                     // -> CANCEL on B
+            assertTrue(c2.startsWith("OK "), it + "CANCEL on B of a booking confirmed on A: " + c2);
+
+            String h3 = holdId(u[a].call("HOLD", "st3", seat));                     // HOLD on A
+            String rel = u[b].call("RELEASE", h3);                                   // -> RELEASE on B
+            assertTrue(rel.startsWith("OK "), it + "RELEASE on B of a hold made on A: " + rel);
+            String again = u[a].call("HOLD", "st3", seat);                           // RELEASE on B -> HOLD on A
+            assertTrue(again.startsWith("OK "), it + "HOLD on A right after RELEASE OK on B: " + again);
+            assertTrue(u[b].call("RELEASE", holdId(again)).startsWith("OK "));
+        }
+        for (String st : List.of("st1", "st2", "st3")) assertEquals("F".repeat(88), assertConverged(st).states(), st);
+    }
+
     /** A user with two connections on one node: closing one must not release the hold (only the last one does). */
     @Test
     void closingOneOfTwoConnectionsOnANodeKeepsHold() throws Exception {
@@ -717,17 +763,24 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
             killedAt.set(System.nanoTime());
             return null;
         });
-        for (int round = 0; round < 5_000; round++) {
-            String seat = seat(round);
+        // time-based: keep racing until well after the kill (writes may fail fast once a link is down, §3),
+        // walking (showtime, seat) over st1..st6 and wrapping when they run out; st7 is kept for the check below
+        long hardStop = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+        for (int round = 0; ; round++) {
+            long now = System.nanoTime();
+            if (killer.isDone() && killedAt.get() != 0
+                    && now > killedAt.get() + Duration.ofSeconds(timeout + 4).toNanos()) break;
+            if (now > hardStop) fail("race loop did not finish within 60 s");
+            String st = "st" + (1 + (round / 88) % 6), seat = seat(round), key = st + "/" + seat;
             List<Callable<String>> tasks = new ArrayList<>();
             for (Client c : cs) tasks.add(() -> {
                 if (c.isClosed()) return "CLOSED";
                 long t = System.nanoTime();
                 try {
-                    String r = c.call("HOLD", "st6", seat);
+                    String r = c.call("HOLD", st, seat);
                     worst.accumulateAndGet((System.nanoTime() - t) / 1_000_000, Math::max);
                     if (r.startsWith("OK ")) {
-                        oks.computeIfAbsent(seat, s -> new CopyOnWriteArrayList<>()).add(c.label);
+                        oks.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(c.label);
                         c.call("CONFIRM", holdId(r));
                     }
                     return r;
@@ -736,10 +789,9 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
                 }
             });
             together(tasks);
-            if (killer.isDone() && System.nanoTime() > killedAt.get() + Duration.ofSeconds(timeout + 4).toNanos()) break;
+            if (killer.isDone()) Thread.sleep(20);           // writes may now fail fast; don't spin
         }
         killer.get(10, TimeUnit.SECONDS);
-        assertTrue(System.nanoTime() > killedAt.get() + Duration.ofSeconds(timeout).toNanos(), "the race ended too soon after the kill");
         for (var e : oks.entrySet()) assertEquals(1, e.getValue().size(), "seat " + e.getKey() + " won by " + e.getValue());
         assertTrue(worst.get() <= (timeout + 2) * 1000L, "a write took " + worst.get() + " ms (timeout " + timeout + " s)");
         for (int n = 1; n <= 2; n++) {
@@ -803,7 +855,7 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         assumeRealCluster();
         int timeout = 2;
         start(builder().dmutexTimeout(timeout));
-        Client a = client(1, "fa"), b = client(2, "fb"), c = client(3, "fc");
+        Client a = client(1, "frozen1"), b = client(2, "frozen2"), c = client(3, "frozen3");
         for (int cycle = 0; cycle < 2; cycle++) {
             cluster.node(3).pause();
             try {

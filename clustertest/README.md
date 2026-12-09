@@ -71,6 +71,7 @@ are skipped there.
 | `manyClientsAllNodesManyRounds` | 5 clients × 3 nodes × 25 rounds: 1 winner each; copies identical; seq = 2 × rounds |
 | `overlappingMultiSeatRingAcrossThreeNodes` | S1 `k,k+1`, S2 `k+1,k+2`, S3 `k+2,k+3`: winners disjoint, map all-or-nothing |
 | `sameUserOnThreeNodesAtOnce` | one user HOLDs on 3 nodes at once: ≤ 1 live hold (HOLD_EXISTS cluster-wide under a race) |
+| `readYourWritesAcrossNodesImmediately` | 300 iterations over all node pairs, no sleeps: after an OK on A, the next request on B sees it (HOLD→CONFIRM, HOLD→RELEASE, CONFIRM→CANCEL, CONFIRM→MYBOOKINGS, HOLD→HOLD_EXISTS, HOLD→SUBSCRIBE not free) |
 | `acknowledgedWriteIsVisibleToNextWriterOnAnotherNode` | after an acked HOLD/RELEASE on one node, the next write on another node sees it (UPDATE before deferred OK) |
 | `confirmRacingExpiryOfHoldFromOtherNode` | CONFIRM via S2 around the TTL of an S1 hold: OK ⇒ B everywhere + 1 booking; HOLD_EXPIRED ⇒ F everywhere |
 | `cancelOnOtherNodeThenRebook` | book via S1, cancel via S2, rebook via S3 at once; second cancel NOT_FOUND |
@@ -91,7 +92,7 @@ are skipped there.
 | `randomWorkloadInvariantsAcrossNodes` | 12 users, 2 nodes each, random HOLD/CONFIRM/RELEASE/CANCEL for 10 s: converged; MYBOOKINGS equal on every node; no seat in two bookings; B seats = booked seats |
 | `differentShowtimesProgressInParallel` | 6 showtimes × 3 nodes at once: each consistent, seq/booked counts exact |
 | `readFloodWhileWriting` | 12 readers flood reads during a 6-writer race: all OK, slowest < 2 s |
-| `nodeKilledMidRace` | SIGKILL S3 during a race: ≤ 1 winner per seat, every write ≤ timeout + 2 s, survivors read and RETRY |
+| `nodeKilledMidRace` | SIGKILL S3 during a race (time-based loop over st1..st6, seats wrap; writes may fail fast after the kill): ≤ 1 winner per seat, every write ≤ timeout + 2 s, survivors read and RETRY |
 | `nodeKilledWhileOthersWait` | SIGKILL S3 with 12 writers waiting on S1/S2: nobody hangs, RETRY afterwards |
 | `frozenNodeThenResumedLateOksIgnored` | SIGSTOP S3: S1/S2 writes RETRY in time; SIGCONT: stale OKs arrive, the next races still have ≤ 1 winner, RETRYed holds never applied |
 | `missingNodeAtStartupBlocksWritesOnly` | 2 of 3 nodes up: reads OK, write RETRY in time, nothing applied |
@@ -104,6 +105,9 @@ are skipped there.
   hold from any node, `NOT_FOUND` for an already confirmed one).
 - **§4.10 timing** applies to every write, including one queued behind other local writes on the same node.
 - **Idempotency across nodes** is not specified; the tests only demand no double effect.
+- **Read-your-writes across nodes**: once a client has an OK from any node, every other live node reflects it,
+  for reads too (stricter than §4.2's "after changes settle"; the node must not reply OK before its UPDATEs
+  have reached the peers).
 - **§4.7** cleanup is per node: a connection the user still has on another node does not stop it.
 - A node killed inside its critical section can leave the survivors' copies different; the kill tests
   therefore check safety (≤ 1 winner) and liveness (RETRY in time), not convergence.

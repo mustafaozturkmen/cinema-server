@@ -384,7 +384,7 @@ class ClusterSpecTest extends ClusterTestBase {
         assertRetryInTime(client(1, "early"), timeout, "HOLD", "st1", "A1");
         cluster.node(2).start();
         cluster.awaitWritable(Duration.ofSeconds(30));
-        List<Client> cs = List.of(client(1, "x1"), client(2, "x2"), client(3, "x3"));
+        List<Client> cs = List.of(client(1, "stag1"), client(2, "stag2"), client(3, "stag3"));
         List<Callable<String>> t = new ArrayList<>();
         for (Client c : cs) t.add(() -> c.call("HOLD", "st1", "A1"));
         List<String> r = together(t);
