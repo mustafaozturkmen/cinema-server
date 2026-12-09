@@ -717,17 +717,24 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
             killedAt.set(System.nanoTime());
             return null;
         });
-        for (int round = 0; round < 5_000; round++) {
-            String seat = seat(round);
+        // time-based: keep racing until well after the kill (writes may fail fast once a link is down, §3),
+        // walking (showtime, seat) over st1..st6 and wrapping when they run out; st7 is kept for the check below
+        long hardStop = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+        for (int round = 0; ; round++) {
+            long now = System.nanoTime();
+            if (killer.isDone() && killedAt.get() != 0
+                    && now > killedAt.get() + Duration.ofSeconds(timeout + 4).toNanos()) break;
+            if (now > hardStop) fail("race loop did not finish within 60 s");
+            String st = "st" + (1 + (round / 88) % 6), seat = seat(round), key = st + "/" + seat;
             List<Callable<String>> tasks = new ArrayList<>();
             for (Client c : cs) tasks.add(() -> {
                 if (c.isClosed()) return "CLOSED";
                 long t = System.nanoTime();
                 try {
-                    String r = c.call("HOLD", "st6", seat);
+                    String r = c.call("HOLD", st, seat);
                     worst.accumulateAndGet((System.nanoTime() - t) / 1_000_000, Math::max);
                     if (r.startsWith("OK ")) {
-                        oks.computeIfAbsent(seat, s -> new CopyOnWriteArrayList<>()).add(c.label);
+                        oks.computeIfAbsent(key, k -> new CopyOnWriteArrayList<>()).add(c.label);
                         c.call("CONFIRM", holdId(r));
                     }
                     return r;
@@ -736,10 +743,9 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
                 }
             });
             together(tasks);
-            if (killer.isDone() && System.nanoTime() > killedAt.get() + Duration.ofSeconds(timeout + 4).toNanos()) break;
+            if (killer.isDone()) Thread.sleep(20);           // writes may now fail fast; don't spin
         }
         killer.get(10, TimeUnit.SECONDS);
-        assertTrue(System.nanoTime() > killedAt.get() + Duration.ofSeconds(timeout).toNanos(), "the race ended too soon after the kill");
         for (var e : oks.entrySet()) assertEquals(1, e.getValue().size(), "seat " + e.getKey() + " won by " + e.getValue());
         assertTrue(worst.get() <= (timeout + 2) * 1000L, "a write took " + worst.get() + " ms (timeout " + timeout + " s)");
         for (int n = 1; n <= 2; n++) {
