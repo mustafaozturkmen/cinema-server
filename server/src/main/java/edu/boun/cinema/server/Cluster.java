@@ -73,6 +73,8 @@ final class Cluster implements AutoCloseable {
     private final Map<Integer, Out> out = new HashMap<>();      // guarded by this
     private final Set<Integer> in = new HashSet<>();            // guarded by this: peers whose link to us is up
     private final Set<Integer> seen = new TreeSet<>();          // guarded by this: every peer id ever connected
+    /** OKs for a peer whose REQUEST arrived before our link to it was up (startup); sent once it is. */
+    private final Map<Integer, List<String>> backlog = new HashMap<>();   // guarded by this
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
 
     // stats, guarded by this
@@ -213,7 +215,10 @@ final class Cluster implements AutoCloseable {
         for (long[] d : ra.deferred) {
             clock++;
             Out o = out.get((int) d[0]);
-            if (o != null) { o.send("OK " + st + " " + d[1] + " " + me + " " + clock); oksSent++; }
+            String ok = "OK " + st + " " + d[1] + " " + me + " " + clock;
+            if (o != null) o.send(ok);
+            else backlog.computeIfAbsent((int) d[0], k -> new ArrayList<>()).add(ok);
+            oksSent++;
             j.add("S" + d[0]);
         }
         ra.deferred.clear();
@@ -232,8 +237,11 @@ final class Cluster implements AutoCloseable {
         }
         clock++;
         Out o = out.get(j);
-        if (o != null) { o.send("OK " + st + " " + ts + " " + me + " " + clock); oksSent++; }
-        step("OK       -> S" + j + " st=" + st + " for ts=" + ts);
+        String ok = "OK " + st + " " + ts + " " + me + " " + clock;
+        if (o != null) o.send(ok);
+        else backlog.computeIfAbsent(j, k -> new ArrayList<>()).add(ok);   // our link to j is not up yet
+        oksSent++;
+        step("OK       -> S" + j + " st=" + st + " for ts=" + ts + (o == null ? " (queued until the link is up)" : ""));
     }
 
     private synchronized void onOk(String st, long reqTs, int j, long ts) {
@@ -350,6 +358,8 @@ final class Cluster implements AutoCloseable {
                 sockets.add(s);
                 Out o = new Out(s);
                 synchronized (this) {
+                    List<String> queued = backlog.remove(j);
+                    if (queued != null) queued.forEach(o::send);
                     out.put(j, o);
                     seen.add(j);
                     step("LINK     -> S" + j + " up (" + a.getHostString() + ":" + a.getPort() + ")"
