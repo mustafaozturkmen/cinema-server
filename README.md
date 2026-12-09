@@ -79,6 +79,13 @@ scripts/run-cluster.sh --windows           # each node in its own ptyxis window 
 scripts/kill-node.sh 3                     # crash demo: SIGKILL S3; writes on S1/S2 answer RETRY, reads keep working
 ```
 
+**Read-your-writes across nodes.** After a write the node leaves the critical section, releases its locks, and
+waits until every live peer has *applied* its `UPDATE` (each peer answers `ACK` after applying). Only then does the
+client get its `OK`, so a holdId or bookingId returned by one node works on any other node at once (`CONFIRM`,
+`RELEASE`, `CANCEL`, `MYBOOKINGS`). A peer whose link drops stops counting. If an ack is still missing after
+`--dmutex-timeout`, the node logs `ACK timeout` and still answers `OK`: the write is already committed on this node
+and was sent to the peers. The stats line shows the average wait as `avg ack=… ms`.
+
 Per-node logs are in `logs/S1.log` .. `logs/S3.log`. One node by hand:
 
 ```bash
