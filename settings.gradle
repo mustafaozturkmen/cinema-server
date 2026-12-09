@@ -1,2 +1,2 @@
 rootProject.name = 'cinema-server'
-include 'protocol', 'server', 'loadtest'
+include 'protocol', 'server', 'loadtest', 'clustertest'
