@@ -73,4 +73,18 @@ class SingleNodeTest extends ClusterTestBase {
         assertNotNull(v.awaitEvent(e -> e.state() == 'F' && e.seats().contains("C1"), Duration.ofSeconds(6)),
                 "expiry EVENT F within TTL + slack");
     }
+
+    /** Harness check: a SIGKILLed node makes its clients' calls fail at once instead of hanging, and can restart. */
+    @Test
+    void killedNodeFailsCallsFastAndRestarts() throws Exception {
+        start(builder().singleNode());
+        Client a = client(1, "alice");
+        cluster.node(1).kill();
+        assertFalse(cluster.node(1).alive());
+        long t = System.nanoTime();
+        assertThrows(java.io.IOException.class, () -> a.call("MOVIES"));
+        assertTrue((System.nanoTime() - t) / 1_000_000 < 2_000);
+        cluster.node(1).start();
+        assertTrue(client(1, "bob").call("MOVIES").startsWith("OK "));
+    }
 }
