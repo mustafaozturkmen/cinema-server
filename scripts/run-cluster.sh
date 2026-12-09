@@ -27,7 +27,7 @@ for n in 1 2 3; do
   args=(--node "$n" --port $((5049 + n)) --peer-port $((6049 + n)) --peers "$(IFS=,; echo "${peers[*]}")" "${EXTRA[@]}")
   : > "logs/S$n.log"
   if [[ $WINDOWS == 1 ]]; then
-    ptyxis --new-window -- bash -c "cd '$PWD' && java -jar $JAR ${args[*]} 2>&1 | tee logs/S$n.log; echo; read -p 'S$n stopped, Enter to close'" &
+    ptyxis -- bash -c "cd '$PWD' && java -jar $JAR ${args[*]} 2>&1 | tee logs/S$n.log; echo; read -p 'S$n stopped, Enter to close'" &
   else
     java -jar "$JAR" "${args[@]}" > "logs/S$n.log" 2>&1 &
     PIDS+=($!)
