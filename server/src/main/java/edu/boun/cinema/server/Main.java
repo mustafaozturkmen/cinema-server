@@ -21,10 +21,16 @@ public final class Main {
             System.exit(2);
             return;
         }
+        if (cfg.clustered()) {
+            Log.prefix = Cluster.color(cfg.nodeId) + "[S" + cfg.nodeId + "] ";
+            Log.suffix = "\u001b[0m";
+        }
         Server server = new Server(cfg).start();
         Runtime.getRuntime().addShutdownHook(new Thread(server::close, "shutdown"));
         Log.warn("cinema-server listening on port " + server.port() + "  max-clients=" + cfg.maxClients
-                + "  hold-ttl=" + cfg.holdTtlMs / 1000 + "s  locks=" + cfg.mode);
+                + "  hold-ttl=" + cfg.holdTtlMs / 1000 + "s  locks=" + cfg.mode
+                + (cfg.clustered() ? "  node=S" + cfg.nodeId + " peer-port=" + server.peerPort() + " peers=" + String.join(",", cfg.peers)
+                        + (cfg.noDmutex ? " dmutex=OFF" : " dmutex=ricart-agrawala timeout=" + cfg.dmutexTimeoutMs / 1000 + "s") : ""));
         for (String[] ip : lanAddresses()) Log.warn("  phones connect to " + ip[0] + ":" + server.port() + "  (" + ip[1] + ")");
         if (cfg.mode == LockMode.UNSAFE)
             Log.warn("  !!! DEMO MODE --unsafe: seat locks are OFF, seats WILL be double-booked");
@@ -42,6 +48,27 @@ public final class Main {
                 case "--hold-ttl" -> cfg.holdTtlMs = intArg(args, ++i, a, 1, 86_400) * 1000L;
                 case "--unsafe" -> cfg.mode = mode(cfg, LockMode.UNSAFE);
                 case "--unordered" -> cfg.mode = mode(cfg, LockMode.UNORDERED);
+                case "--node" -> cfg.nodeId = intArg(args, ++i, a, 1, 9);
+                case "--peer-port" -> cfg.peerPort = intArg(args, ++i, a, 0, 65535);
+                case "--peers" -> {
+                    if (++i >= args.length) throw new IllegalArgumentException(a + " needs a value");
+                    List<String> ps = new ArrayList<>();
+                    for (String p : args[i].split(",")) {
+                        p = p.trim();
+                        if (p.isEmpty()) continue;
+                        int c = p.lastIndexOf(':');
+                        if (c <= 0) throw new IllegalArgumentException("--peers wants host:port,host:port, got " + p);
+                        try {
+                            Integer.parseInt(p.substring(c + 1));
+                        } catch (NumberFormatException e) {
+                            throw new IllegalArgumentException("--peers: bad port in " + p);
+                        }
+                        ps.add(p);
+                    }
+                    cfg.peers = List.copyOf(ps);
+                }
+                case "--dmutex-timeout" -> cfg.dmutexTimeoutMs = intArg(args, ++i, a, 1, 3_600) * 1000L;
+                case "--no-dmutex" -> cfg.noDmutex = true;
                 case "--quiet" -> Log.quiet = true;              // no per-request log lines (long load tests)
                 case "-h", "--help" -> { usage(); System.exit(0); }
                 default -> throw new IllegalArgumentException("unknown flag " + a);
@@ -74,7 +101,13 @@ public final class Main {
                   --hold-ttl S      hold timeout in seconds (default 30)
                   --unsafe          DEMO ONLY: no seat locks (double booking)
                   --unordered       DEMO ONLY: locks in tap order, no timeout (deadlock)
-                  --quiet           log only warnings, deadlocks and stats (for long load tests)""");
+                  --quiet           log only warnings, deadlocks and stats (for long load tests)
+                cluster mode (C2):
+                  --node N          node id 1..9 (default 1), shown in logs as S<N>
+                  --peer-port P     TCP port for the other nodes
+                  --peers h:p,...   the OTHER nodes' peer ports; turns cluster mode on
+                  --dmutex-timeout S  seconds to wait for the cluster lock (default 5), then RETRY
+                  --no-dmutex       DEMO ONLY: no distributed lock, cross-node double booking""");
     }
 
     private static List<String[]> lanAddresses() {

@@ -16,4 +16,12 @@ public final class ServerConfig {
     public long sweepIntervalMs = 1_000;
     public long watchdogIntervalMs = 2_000;
     public Clock clock = Clock.systemUTC();
+    // C2 cluster mode (on when peers is non-empty)
+    public int nodeId = 1;
+    public int peerPort = 0;
+    public java.util.List<String> peers = java.util.List.of();
+    public long dmutexTimeoutMs = 5_000;
+    public boolean noDmutex = false;
+
+    public boolean clustered() { return !peers.isEmpty(); }
 }

@@ -10,14 +10,17 @@ public final class Log {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
     /** Tests set -Dcinema.log=quiet; volatile so a flip is seen by every thread. */
     public static volatile boolean quiet = "quiet".equals(System.getProperty("cinema.log"));
+    /** C2: "[S1] " in the node's colour, so the combined cluster log shows which node said what ("" otherwise). */
+    public static volatile String prefix = "";
+    public static volatile String suffix = "";
 
     public static void info(String msg) {
-        if (!quiet) System.out.println(LocalTime.now().format(TIME) + " [" + Thread.currentThread().getName() + "] " + msg);
+        if (!quiet) System.out.println(prefix + LocalTime.now().format(TIME) + " [" + Thread.currentThread().getName() + "] " + msg + suffix);
     }
 
     /** Always printed (deadlock reports, startup banner, warnings). */
     public static void warn(String msg) {
-        System.out.println(LocalTime.now().format(TIME) + " [" + Thread.currentThread().getName() + "] " + msg);
+        System.out.println(prefix + LocalTime.now().format(TIME) + " [" + Thread.currentThread().getName() + "] " + msg + suffix);
     }
 
     /** Never log a full session token. */
