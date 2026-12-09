@@ -309,6 +309,20 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         assertEquals(0, assertConverged("st1").seq(), "rejected requests must not bump seq");
     }
 
+    /** SEAT_UNAVAILABLE names exactly the seats blocked by holds/bookings made via other nodes, in plan order. */
+    @Test
+    void seatUnavailableDetailNamesSeatsFromOtherNodes() throws Exception {
+        startCluster();
+        Client b = client(1, "bob"), d = client(2, "dan"), c = client(3, "carol");
+        holdId(b.call("HOLD", "st6", "D4,D2"));
+        String bk = d.call("CONFIRM", holdId(d.call("HOLD", "st6", "D6")));
+        assertTrue(bk.startsWith("OK "), bk);
+        String r = c.call("HOLD", "st6", "D6,D1,D2,D3,D4");
+        assertTrue(r.matches("ERR \\S+ SEAT_UNAVAILABLE D2,D4,D6"), r);
+        Client.Snap s = assertConverged("st6");
+        assertEquals("FHFHFB", "" + s.state("D1") + s.state("D2") + s.state("D3") + s.state("D4") + s.state("D5") + s.state("D6"));
+    }
+
     /** A user with two connections on one node: closing one must not release the hold (only the last one does). */
     @Test
     void closingOneOfTwoConnectionsOnANodeKeepsHold() throws Exception {
