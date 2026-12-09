@@ -41,3 +41,14 @@ tasks.register('demoTest', Test) {
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform { includeTags 'demo' }
 }
+
+// ./gradlew :clustertest:selfTest  -- checks the test logic itself: every "node" is one plain server
+// (today's behaviour), so the cross-node tests must pass on main's jar; node-kill/token tests are skipped.
+tasks.register('selfTest', Test) {
+    description = 'Runs the cluster tests against one plain server standing in for all nodes (harness check).'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { excludeTags 'demo' }
+    systemProperty 'cluster.selftest', 'true'
+}

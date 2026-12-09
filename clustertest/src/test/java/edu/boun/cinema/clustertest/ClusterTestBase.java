@@ -46,6 +46,11 @@ abstract class ClusterTestBase {
         }
     }
 
+    /** Skips the test in the harness self-check, where all "nodes" are one process. */
+    protected static void assumeRealCluster() {
+        org.junit.jupiter.api.Assumptions.assumeFalse(Cluster.SELFTEST, "needs separate node processes");
+    }
+
     protected Cluster.Builder builder() { return Cluster.builder(testName); }
 
     protected Cluster start(Cluster.Builder b) throws Exception {

@@ -30,6 +30,13 @@ final class Cluster implements AutoCloseable {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> ALL.forEach(Process::destroyForcibly), "kill-nodes"));
     }
 
+    /**
+     * Harness self-check (-Dcluster.selftest=true, task :clustertest:selfTest): every "node" is the same plain
+     * single server, so cross-node tests run against today's server and validate the test logic itself.
+     * Tests that need really separate processes skip themselves (assumeRealCluster).
+     */
+    static final boolean SELFTEST = Boolean.getBoolean("cluster.selftest");
+
     static final Duration START_TIMEOUT = Duration.ofSeconds(20);
     /** Showtime used only for the readiness probe; tests leave it alone. */
     static final String WARMUP_ST = "st8";
@@ -37,6 +44,7 @@ final class Cluster implements AutoCloseable {
     final List<Node> nodes = new ArrayList<>();
     final Path logDir;
     final boolean clusterMode;
+    private final int requested;
     final int holdTtlS;
     final int dmutexTimeoutS;
 
@@ -125,14 +133,20 @@ final class Cluster implements AutoCloseable {
 
     private Cluster(String testName, int n, boolean clusterMode, int holdTtlS, int dmutexTimeoutS, List<String> extra)
             throws IOException {
-        this.clusterMode = clusterMode;
         this.holdTtlS = holdTtlS;
         this.dmutexTimeoutS = dmutexTimeoutS;
         this.logDir = Paths.get(System.getProperty("cluster.logDir", "build/cluster-logs"))
                 .resolve(testName.replaceAll("[^A-Za-z0-9_.-]", "_"));
         Files.createDirectories(logDir);
+        this.clusterMode = clusterMode && !SELFTEST;
         try (var st = Files.list(logDir)) {
             for (Path p : st.toList()) Files.deleteIfExists(p);
+        }
+        this.requested = n;
+        if (SELFTEST && clusterMode) {
+            clusterMode = false;
+            n = 1;
+            extra = List.of();
         }
         int[] ports = freePorts(2 * n);
         for (int i = 1; i <= n; i++) {
@@ -180,7 +194,7 @@ final class Cluster implements AutoCloseable {
             Cluster c = new Cluster(testName, n, cluster, holdTtl, dmutexTimeout, extra);
             try {
                 if (startAll) for (Node node : c.nodes) node.start();
-                if (awaitReady && cluster) c.awaitWritable(Duration.ofSeconds(30));
+                if (awaitReady && c.clusterMode) c.awaitWritable(Duration.ofSeconds(30));
                 return c;
             } catch (Throwable t) {
                 c.close();
@@ -189,9 +203,12 @@ final class Cluster implements AutoCloseable {
         }
     }
 
-    Node node(int id) { return nodes.get(id - 1); }
+    Node node(int id) {
+        if (id < 1 || id > requested) throw new IllegalArgumentException("no node " + id);
+        return nodes.get(Math.min(id, nodes.size()) - 1);
+    }
 
-    int size() { return nodes.size(); }
+    int size() { return requested; }
 
     List<Node> live() { return nodes.stream().filter(Node::alive).toList(); }
 
