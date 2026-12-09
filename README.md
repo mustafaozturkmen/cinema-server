@@ -62,3 +62,40 @@ java -jar server/build/libs/server.jar --max-clients 3
 All bot commands accept `--host H --port P`. Stop the server with Ctrl+C, which shuts it down gracefully.
 
 Requires JDK 21.
+
+## Cluster mode (C2): several servers, one seat map
+
+Each node keeps a full copy of the seats. Before it changes showtime X, a node takes a cluster-wide lock for X with
+**Ricart–Agrawala** and **Lamport clocks**, runs the usual seat logic, and sends an `UPDATE` to the other nodes before
+its deferred `OK`s. Contract: `../docs/07-c2-spec.md`. The phone protocol (`PROTOCOL.md`) is unchanged.
+
+```bash
+./gradlew :server:jar :loadtest:jar
+scripts/run-cluster.sh                     # S1 5050/6050, S2 5051/6051, S3 5052/6052; combined coloured log; Ctrl-C stops all
+scripts/run-cluster.sh --hold-ttl 10       # shorter holds for the expiry demo
+scripts/run-cluster.sh --no-dmutex         # DEMO ONLY: no distributed lock -> cross-node double booking
+scripts/run-cluster.sh --quiet             # only the dmutex stats lines (load tests)
+scripts/run-cluster.sh --windows           # each node in its own ptyxis window (stop with scripts/kill-node.sh all)
+scripts/kill-node.sh 3                     # crash demo: SIGKILL S3; writes on S1/S2 answer RETRY, reads keep working
+```
+
+Per-node logs are in `logs/S1.log` .. `logs/S3.log`. One node by hand:
+
+```bash
+java -jar server/build/libs/server.jar --node 1 --port 5050 --peer-port 6050 --peers 127.0.0.1:6051,127.0.0.1:6052
+```
+
+New flags: `--node N` (1..9), `--peer-port P`, `--peers h:p,...` (the other nodes; turns cluster mode on),
+`--dmutex-timeout S` (default 5, then `RETRY`), `--no-dmutex` (demo only). Without `--peers` the server is unchanged.
+
+Bots spread over the nodes:
+
+```bash
+LT="java -jar loadtest/build/libs/loadtest.jar"
+$LT race --ports 5050,5051,5052 --bots 60 --rounds 10     # exactly 1 winner per round (run-cluster.sh)
+$LT race --ports 5050,5051,5052 --bots 60 --rounds 10     # several winners (run-cluster.sh --no-dmutex)
+$LT random --ports 5050,5051,5052 --users 30 --seconds 20 # invariants on every node + same seat map everywhere
+```
+
+The app (1.1) takes `5050-5052` (or `5050,5051,5052`) in Settings: it picks a random node first, and after a
+disconnect it tries its last node, then the others.
