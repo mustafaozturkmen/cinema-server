@@ -51,10 +51,9 @@ final class Cluster implements AutoCloseable {
 
     /** One outgoing link: a queue drained by a single writer thread. */
     private static final class Out {
-        final int peer;
         final Socket socket;
         final LinkedBlockingQueue<String> q = new LinkedBlockingQueue<>();
-        Out(int peer, Socket socket) { this.peer = peer; this.socket = socket; }
+        Out(Socket socket) { this.socket = socket; }
         void send(String line) { q.offer(line); }
     }
 
@@ -349,7 +348,7 @@ final class Cluster implements AutoCloseable {
                 int j = Integer.parseInt(hello.substring(6).trim());
                 s.setSoTimeout(0);
                 sockets.add(s);
-                Out o = new Out(j, s);
+                Out o = new Out(s);
                 synchronized (this) {
                     out.put(j, o);
                     seen.add(j);
