@@ -11,6 +11,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.StringJoiner;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -73,7 +74,9 @@ public final class BookingService {
 
     /** {@code beforePublish} sees the result after unlocking and before the event goes out (the requester's reply is queued first). */
     public Result hold(String user, String stId, List<String> seatIds, Consumer<Result> beforePublish) {
-        Result r = doHold(user, stId, seatIds);
+        Showtime st = catalog.showtime(stId);
+        Result r = st == null ? doHold(user, stId, seatIds)
+                : clustered(st, "HOLD", () -> doHold(user, stId, seatIds));
         log("HOLD " + stId + " " + String.join(",", seatIds) + " by " + user, r);
         return finish(r, beforePublish);
     }
@@ -120,8 +123,9 @@ public final class BookingService {
                     int[] idx = new int[sorted.length];
                     List<String> ids = new ArrayList<>(sorted.length);
                     for (int i = 0; i < sorted.length; i++) { idx[i] = sorted[i].index; ids.add(sorted[i].id); }
-                    Hold h = new Hold("h" + holdIds.incrementAndGet(), user, st, idx, List.copyOf(ids),
-                            now + holdTtlMs, Hold.Status.ACTIVE);
+                    Hold h = new Hold("h" + clusterId(holdIds.incrementAndGet()), user, st, idx, List.copyOf(ids),
+                            now + holdTtlMs, Hold.Status.ACTIVE, nodeId);
+                    touch(h);
                     for (Seat s : sorted) { guard(s); s.markHeld(user, h.id, h.expiresAt); }
                     holds.put(h.id, h);
                     active.add(h);
@@ -144,7 +148,8 @@ public final class BookingService {
 
     /** {@code beforePublish} sees the result after unlocking and before the event goes out (the requester's reply is queued first). */
     public Result confirm(String user, String holdId, Consumer<Result> beforePublish) {
-        Result r = doConfirm(user, holdId);
+        Hold h0 = holdId == null ? null : holds.get(holdId);
+        Result r = h0 == null ? doConfirm(user, holdId) : clustered(h0.showtime, "CONFIRM", () -> doConfirm(user, holdId));
         log("CONFIRM " + holdId + " by " + user, r);
         return finish(r, beforePublish);
     }
@@ -167,7 +172,7 @@ public final class BookingService {
                 res = new Result(Code.HOLD_EXPIRED, null, List.of(), ev == null ? 0 : ev.seq(), ev);
             } else {
                 if (mode == LockMode.UNSAFE) Thread.yield();    // DEMO --unsafe
-                long n = bookingIds.incrementAndGet();
+                long n = clusterId(bookingIds.incrementAndGet());
                 Booking b = new Booking("b" + n, n, user, h.showtime, h.seats, h.seatIds);
                 for (Seat seat : locked) {
                     guard(seat);
@@ -178,6 +183,8 @@ public final class BookingService {
                 active.remove(h);
                 userHolds.remove(h.userKey(), h);
                 bookings.put(b.id, b);
+                touch(h);
+                touch(b);
                 long seq = h.showtime.seq.incrementAndGet();
                 ev = new Event(h.showtime.id, seq, Protocol.BOOKED, h.seatIds);
                 res = Result.ok(b.id, h.seatIds, ev);
@@ -192,7 +199,8 @@ public final class BookingService {
 
     /** {@code beforePublish} sees the result after unlocking and before the event goes out (the requester's reply is queued first). */
     public Result release(String user, String holdId, Consumer<Result> beforePublish) {
-        Result r = doRelease(user, holdId);
+        Hold h0 = holdId == null ? null : holds.get(holdId);
+        Result r = h0 == null ? doRelease(user, holdId) : clustered(h0.showtime, "RELEASE", () -> doRelease(user, holdId));
         log("RELEASE " + holdId + " by " + user, r);
         return finish(r, beforePublish);
     }
@@ -218,6 +226,7 @@ public final class BookingService {
             } else {
                 List<String> freed = freeSeatsOf(h, locked);
                 h.finish(Hold.Status.RELEASED, clock.millis());
+                touch(h);
                 active.remove(h);
                 userHolds.remove(h.userKey(), h);
                 if (!freed.isEmpty()) ev = new Event(h.showtime.id, h.showtime.seq.incrementAndGet(), Protocol.FREE, freed);
@@ -233,7 +242,8 @@ public final class BookingService {
 
     /** {@code beforePublish} sees the result after unlocking and before the event goes out (the requester's reply is queued first). */
     public Result cancel(String user, String bookingId, Consumer<Result> beforePublish) {
-        Result r = doCancel(user, bookingId);
+        Booking b0 = bookingId == null ? null : bookings.get(bookingId);
+        Result r = b0 == null ? doCancel(user, bookingId) : clustered(b0.showtime, "CANCEL", () -> doCancel(user, bookingId));
         log("CANCEL " + bookingId + " by " + user, r);
         return finish(r, beforePublish);
     }
@@ -256,6 +266,7 @@ public final class BookingService {
                 }
                 b.cancelledAt = clock.millis();
                 b.cancelled = true;
+                touch(b);
                 if (!freed.isEmpty()) ev = new Event(b.showtime.id, b.showtime.seq.incrementAndGet(), Protocol.FREE, sortIds(b.showtime, freed));
                 res = Result.ok(null, freed, ev);
             }
@@ -275,7 +286,7 @@ public final class BookingService {
     public int releaseAllHolds(String user, String why) { return releaseAllHolds(user, why, Long.MAX_VALUE); }
 
     /** Highest hold number issued so far; holds created later have a larger number. */
-    public long holdWatermark() { return holdIds.get(); }
+    public long holdWatermark() { return cluster == null ? holdIds.get() : holdIds.get() * ID_STRIDE + ID_STRIDE - 1; }
 
     /** Milliseconds left on a hold (0 when unknown or expired). */
     public long remainingMs(String holdId) {
@@ -290,9 +301,9 @@ public final class BookingService {
     public int releaseAllHolds(String user, String why, long maxHoldNo) {
         int n = 0;
         for (Hold h : active) {
-            if (!h.user.equals(user)) continue;
+            if (!h.user.equals(user) || h.origin != nodeId) continue;    // C2: only holds made via this node
             if (Long.parseLong(h.id.substring(1)) > maxHoldNo) continue;   // made after the disconnect: keep it
-            Result r = releaseHold(h);
+            Result r = clustered(h.showtime, "DISCONNECT", () -> releaseHold(h));
             log("RELEASE " + h.id + " (" + why + ") by " + user, r);
             finish(r, null);
             if (r.ok() && r.seq() > 0) n++;
@@ -305,14 +316,19 @@ public final class BookingService {
         int n = 0;
         for (Hold h : active) {
             if (h.status != Hold.Status.ACTIVE || clock.millis() < h.expiresAt) continue;   // cheap pre-check
-            Seat[] locked = lockWrite(seatsOf(h.showtime, h.seats));
-            if (locked == null) continue;                       // busy: try again next tick
-            Event ev = null;
-            try {
-                if (h.status == Hold.Status.ACTIVE && clock.millis() >= h.expiresAt) ev = expireLocked(h);  // re-check
-            } finally {
-                unlock(locked);
-            }
+            if (h.origin != nodeId) continue;                   // C2: the node that made the hold expires it
+            Result r = clustered(h.showtime, "EXPIRE", () -> {
+                Seat[] locked = lockWrite(seatsOf(h.showtime, h.seats));
+                if (locked == null) return Result.err(Code.RETRY);   // busy: try again next tick
+                Event e = null;
+                try {
+                    if (h.status == Hold.Status.ACTIVE && clock.millis() >= h.expiresAt) e = expireLocked(h);  // re-check
+                } finally {
+                    unlock(locked);
+                }
+                return Result.ok(h.id, List.of(), e);
+            });
+            Event ev = r.event();
             if (ev != null) {
                 sink.publish(ev);
                 n++;
@@ -344,6 +360,7 @@ public final class BookingService {
         Seat[] seats = seatsOf(h.showtime, h.seats);
         List<String> freed = freeSeatsOf(h, seats);
         h.finish(Hold.Status.EXPIRED, clock.millis());
+        touch(h);
         active.remove(h);
         userHolds.remove(h.userKey(), h);
         if (freed.isEmpty()) return null;                       // every seat was already re-held (lazy expiry)
@@ -357,6 +374,200 @@ public final class BookingService {
         }
         return sortIds(h.showtime, freed);
     }
+
+    // ---------------------------------------------------------------- C2 cluster: lock + replication
+
+    /** Cluster-unique ids: counter * 16 + node id (16 > the largest node id 9). */
+    static final long ID_STRIDE = 16;
+
+    private volatile Cluster cluster;                           // null: single server, behaves as before C2
+    private volatile int nodeId;                                // 0 outside cluster mode
+    /** What the current critical section changed, collected for the UPDATE (one per thread, set only inside a CS). */
+    private final ThreadLocal<Delta> delta = new ThreadLocal<>();
+    private final Object applyLock = new Object();
+    private final List<String[]> pendingUpdates = new ArrayList<>();   // guarded by applyLock
+
+    private static final class Delta {
+        final String op;
+        final Showtime st;
+        final long base;
+        final Set<Hold> holds = new java.util.LinkedHashSet<>();
+        final Set<Booking> bookings = new java.util.LinkedHashSet<>();
+        Delta(String op, Showtime st, long base) { this.op = op; this.st = st; this.base = base; }
+    }
+
+    void attachCluster(Cluster c) {
+        this.nodeId = c.nodeId();
+        this.cluster = c;
+    }
+
+    private long clusterId(long counter) { return cluster == null ? counter : counter * ID_STRIDE + nodeId; }
+
+    private void touch(Hold h) { Delta d = delta.get(); if (d != null) d.holds.add(h); }
+    private void touch(Booking b) { Delta d = delta.get(); if (d != null) d.bookings.add(b); }
+
+    /**
+     * Runs a write on showtime st inside the cluster-wide critical section (Ricart-Agrawala), then replicates it.
+     * Order: cluster lock first, then the local seat locks inside {@code body}; the UPDATE is built and sent only
+     * after body has unlocked its seats (no network I/O under a seat lock).
+     */
+    private Result clustered(Showtime st, String op, java.util.function.Supplier<Result> body) {
+        Cluster c = cluster;
+        if (c == null) return body.get();
+        if (!c.acquire(st.id)) return Result.err(Code.RETRY);
+        Delta d = new Delta(op, st, st.seq.get());
+        delta.set(d);
+        String upd = null, what = null;
+        try {
+            Result r = body.get();
+            if (!d.holds.isEmpty() || !d.bookings.isEmpty()) {
+                upd = encode(d, r.event());
+                what = describeUpdate(upd);
+            }
+            return r;
+        } finally {
+            delta.remove();
+            c.release(st.id, upd, what);
+        }
+    }
+
+    // UPDATE payload: op|st|base|seq|event|holds|bookings|seats  ("-" = none / null)
+    //   event   F:A1,A2              hold    id/user/i.i/expiresAt/STATUS/finishedAt/origin
+    //   booking id/number/user/i.i/cancelled/cancelledAt          seat    i/STATE/owner/holdId/expiresAt/bookingId
+    private String encode(Delta d, Event ev) {
+        StringJoiner hs = new StringJoiner(";"), bs = new StringJoiner(";"), ss = new StringJoiner(";");
+        java.util.TreeSet<Integer> idx = new java.util.TreeSet<>();
+        for (Hold h : d.holds) {
+            hs.add(h.id + "/" + h.user + "/" + ints(h.seats) + "/" + h.expiresAt + "/" + h.status + "/" + h.finishedAt + "/" + h.origin);
+            for (int i : h.seats) idx.add(i);
+        }
+        for (Booking b : d.bookings) {
+            bs.add(b.id + "/" + b.number + "/" + b.user + "/" + ints(b.seats) + "/" + (b.cancelled ? 1 : 0) + "/" + b.cancelledAt);
+            for (int i : b.seats) idx.add(i);
+        }
+        for (int i : idx) {
+            Seat s = d.st.seats[i];
+            s.lock.readLock().lock();                           // visibility only: we are in the CS, nobody writes st
+            try {
+                ss.add(i + "/" + s.state() + "/" + nz(s.owner()) + "/" + nz(s.holdId()) + "/" + s.expiresAt() + "/" + nz(s.bookingId()));
+            } finally {
+                s.lock.readLock().unlock();
+            }
+        }
+        String e = ev == null ? "-" : ev.state() + ":" + String.join(",", ev.seatIds());
+        return d.op + "|" + d.st.id + "|" + d.base + "|" + d.st.seq.get() + "|" + e + "|" + or(hs) + "|" + or(bs) + "|" + or(ss);
+    }
+
+    /** Log form of an UPDATE payload, e.g. "st=st3 HOLD E8 seq=7". */
+    static String describeUpdate(String payload) {
+        String[] f = payload.split("\\|", -1);
+        String seats = "";
+        if (!f[4].equals("-")) seats = " " + f[4].substring(2);
+        String ids = "";
+        if (!f[5].equals("-")) ids += " " + f[5].split("/", 2)[0];
+        if (!f[6].equals("-")) ids += " " + f[6].split("/", 2)[0];
+        return "st=" + f[1] + " " + f[0] + ids + seats + " seq=" + f[3];
+    }
+
+    /**
+     * Applies a peer's UPDATE on the local copy. An UPDATE whose base seq is ahead of ours waits until the
+     * earlier one (from another link) has been applied, so seat states are applied in seq order.
+     */
+    void applyRemote(String payload) {
+        List<Event> out = new ArrayList<>();
+        synchronized (applyLock) {
+            pendingUpdates.add(payload.split("\\|", -1));
+            boolean progress = true;
+            while (progress) {
+                progress = false;
+                for (java.util.Iterator<String[]> it = pendingUpdates.iterator(); it.hasNext(); ) {
+                    String[] f = it.next();
+                    Showtime st = catalog.showtime(f[1]);
+                    if (st == null) { it.remove(); continue; }
+                    if (Long.parseLong(f[2]) > st.seq.get() && pendingUpdates.size() <= 64) continue;
+                    it.remove();
+                    Event e = applyOne(st, f);
+                    if (e != null) out.add(e);
+                    progress = true;
+                    break;
+                }
+            }
+        }
+        for (Event e : out) sink.publish(e);                    // after unlocking, like a local change
+    }
+
+    private Event applyOne(Showtime st, String[] f) {
+        long seq = Long.parseLong(f[3]);
+        java.util.TreeSet<Integer> idx = new java.util.TreeSet<>();
+        String[] seatRecs = f[7].equals("-") ? new String[0] : f[7].split(";");
+        for (String r : seatRecs) idx.add(Integer.parseInt(r.split("/", 2)[0]));
+        Seat[] locked = new Seat[idx.size()];
+        int k = 0;
+        for (int i : idx) locked[k++] = st.seats[i];
+        for (Seat s : locked) s.lock.writeLock().lock();        // ascending order; local writers only run inside a CS
+        try {
+            for (String r : seatRecs) {
+                String[] g = r.split("/", -1);
+                Seat s = st.seats[Integer.parseInt(g[0])];
+                s.restore(SeatState.valueOf(g[1]), zn(g[2]), zn(g[3]), Long.parseLong(g[4]), zn(g[5]));
+            }
+            if (!f[5].equals("-")) for (String r : f[5].split(";")) {
+                String[] g = r.split("/", -1);
+                int[] seats = parseInts(g[2]);
+                Hold h = holds.get(g[0]);
+                if (h == null) {
+                    h = new Hold(g[0], g[1], st, seats, seatIdsOf(st, seats), Long.parseLong(g[3]),
+                            Hold.Status.valueOf(g[4]), Integer.parseInt(g[6]));
+                    holds.put(h.id, h);
+                }
+                Hold.Status status = Hold.Status.valueOf(g[4]);
+                h.finish(status, Long.parseLong(g[5]));
+                if (status == Hold.Status.ACTIVE) {
+                    active.add(h);
+                    userHolds.put(h.userKey(), h);
+                } else {
+                    active.remove(h);
+                    userHolds.remove(h.userKey(), h);
+                }
+            }
+            if (!f[6].equals("-")) for (String r : f[6].split(";")) {
+                String[] g = r.split("/", -1);
+                Booking b = bookings.get(g[0]);
+                if (b == null) {
+                    int[] seats = parseInts(g[3]);
+                    b = new Booking(g[0], Long.parseLong(g[1]), g[2], st, seats, seatIdsOf(st, seats));
+                    bookings.put(b.id, b);
+                }
+                b.cancelledAt = Long.parseLong(g[5]);
+                b.cancelled = g[4].equals("1");
+            }
+            if (seq > st.seq.get()) st.seq.set(seq);
+        } finally {
+            for (int i = locked.length - 1; i >= 0; i--) locked[i].lock.writeLock().unlock();
+        }
+        if (f[4].equals("-")) return null;
+        return new Event(st.id, seq, f[4].charAt(0), List.of(f[4].substring(2).split(",")));
+    }
+
+    private static String ints(int[] a) {
+        StringJoiner j = new StringJoiner(".");
+        for (int i : a) j.add(Integer.toString(i));
+        return j.toString();
+    }
+
+    private static int[] parseInts(String s) {
+        return s.isEmpty() ? new int[0] : Arrays.stream(s.split("\\.")).mapToInt(Integer::parseInt).toArray();
+    }
+
+    private static List<String> seatIdsOf(Showtime st, int[] idx) {
+        List<String> out = new ArrayList<>(idx.length);
+        for (int i : idx) out.add(st.seats[i].id);
+        return List.copyOf(out);
+    }
+
+    private static String nz(String s) { return s == null ? "-" : s; }
+    private static String zn(String s) { return s.equals("-") ? null : s; }
+    private static String or(StringJoiner j) { return j.length() == 0 ? "-" : j.toString(); }
 
     // ---------------------------------------------------------------- reads
 

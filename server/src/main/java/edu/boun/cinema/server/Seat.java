@@ -52,6 +52,15 @@ final class Seat {
         bookingId = booking;
     }
 
+    /** C2 replication: copy a peer's seat fields (caller holds the write lock). */
+    void restore(SeatState st, String owner, String hold, long expires, String booking) {
+        state = st;
+        this.owner = owner;
+        holdId = hold;
+        expiresAt = expires;
+        bookingId = booking;
+    }
+
     void markFree() {
         state = SeatState.FREE;
         owner = null;

@@ -12,12 +12,19 @@ final class Hold {
     final int[] seats;        // ascending seat indexes
     final List<String> seatIds;
     final long expiresAt;     // server epoch ms
+    /** C2: the node the hold was made through (0 outside cluster mode); only it expires or cleans it up. */
+    final int origin;
     /** Written only while holding the write locks of all of this hold's seats; volatile for lock-free reads. */
     volatile Status status;
     /** When status left ACTIVE (server ms); finished holds are purged after a while. */
     volatile long finishedAt;
 
     Hold(String id, String user, Showtime showtime, int[] seats, List<String> seatIds, long expiresAt, Status status) {
+        this(id, user, showtime, seats, seatIds, expiresAt, status, 0);
+    }
+
+    Hold(String id, String user, Showtime showtime, int[] seats, List<String> seatIds, long expiresAt, Status status, int origin) {
+        this.origin = origin;
         this.id = id;
         this.user = user;
         this.showtime = showtime;
