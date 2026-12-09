@@ -37,12 +37,21 @@ public final class Main {
     private Main() {}
 
     private static final SeatPlan PLAN = new SeatPlan(Protocol.DEFAULT_PLAN);
+    /** --ports 5050,5051,5052: bot i connects to PORTS[i % n] (null = everyone on --port). */
+    private static List<Integer> PORTS;
 
     public static void main(String[] args) throws Exception {
         if (args.length == 0 || args[0].startsWith("-")) { usage(); System.exit(2); }
         Map<String, String> o = options(args);
         String host = o.getOrDefault("host", "127.0.0.1");
         int port = Integer.parseInt(o.getOrDefault("port", "" + Protocol.DEFAULT_PORT));
+        if (o.containsKey("ports")) {                               // C2 cluster: bots round-robin over the nodes
+            List<Integer> ps = new ArrayList<>();
+            for (String x : o.get("ports").split(",")) ps.add(Integer.parseInt(x.trim()));
+            PORTS = List.copyOf(ps);
+            port = PORTS.get(0);
+            System.out.println("cluster mode: bots spread round-robin over ports " + PORTS);
+        }
         long pid = Long.parseLong(o.getOrDefault("pid", "0"));
         int code;
         try {
@@ -175,10 +184,17 @@ public final class Main {
         Set<String> ledgerSeats = new HashSet<>();
         for (String[] b : ledger.values())
             for (String s : b[1].split(";")) if (!ledgerSeats.add(b[0] + ":" + s)) bad.add("seat " + b[0] + ":" + s + " in two bookings");
-        try (Bot checker = new Bot(host, port, "checker_" + (seed % 1000))) {
+        Map<String, String> firstSnap = new HashMap<>();
+        for (int checkPort : PORTS == null ? List.of(port) : PORTS)
+        try (Bot checker = new Bot(host, checkPort, "checker_" + (seed % 1000))) {
             checker.login();
+            if (PORTS != null) System.out.println(" node on port " + checkPort + ":");
             for (String st : sts) {
                 String snap = checker.call(Protocol.SUBSCRIBE, st);
+                String view = snap.substring(snap.indexOf(' ', 3) + 1);   // seq, plan, seat states
+                String prev = firstSnap.putIfAbsent(st, view);
+                if (prev != null && !prev.equals(view))
+                    bad.add(st + ": port " + checkPort + " shows a different seq/seat map than port " + PORTS.get(0));
                 String states = snap.split(" ")[4];
                 int f = 0, h = 0, bk = 0;
                 Set<String> booked = new HashSet<>();
@@ -374,7 +390,7 @@ public final class Main {
         List<Bot> bots = new ArrayList<>();
         try {
             for (int i = 0; i < n; i++) {
-                Bot b = new Bot(host, port, String.format("%s_%03d", prefix, i));
+                Bot b = new Bot(host, PORTS == null ? port : PORTS.get(i % PORTS.size()), String.format("%s_%03d", prefix, i));
                 bots.add(b);
                 b.login();
             }
@@ -405,7 +421,8 @@ public final class Main {
 
     private static void usage() {
         System.err.println("""
-                usage: loadtest <command> [--host 127.0.0.1] [--port 5050] [--pid serverPid] [options]
+                usage: loadtest <command> [--host 127.0.0.1] [--port 5050 | --ports 5050,5051,5052] [--pid serverPid] [options]
+                  --ports: C2 cluster, bots spread round-robin over the nodes
                   race          --bots 200 --seat E6 --rounds 20 [--st st1]
                   random        --users 100 --seconds 60 [--sts st1,st2] [--seats 30] [--think-ms 10] [--settle 35]
                   readers       --readers 50 --bookers 5 --seconds 10 [--st st1]
