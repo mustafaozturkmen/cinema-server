@@ -41,6 +41,7 @@ are skipped there.
 | `basicFlowWithoutPeers` | LOGIN, MOVIES, SHOWTIMES, SUBSCRIBE, HOLD, EVENT, HOLD_EXISTS, SEAT_UNAVAILABLE, CONFIRM, MYBOOKINGS, NOT_OWNER, CANCEL |
 | `sameSeatRaceOnOneNode` | 12 clients, 10 rounds: exactly 1 OK |
 | `holdExpiresWithShortTtl` | `--hold-ttl 2`: EVENT F after expiry |
+| `killedNodeFailsCallsFastAndRestarts`, `pausedNodeAnswersAfterResume` | harness checks: kill, restart, SIGSTOP/SIGCONT |
 
 ### Spec §4 — `ClusterSpecTest`
 | Test | Spec |
@@ -84,10 +85,13 @@ are skipped there.
 | `disconnectCleanupRacesConfirmOnOtherNode` | S1 disconnect cleanup vs CONFIRM via S2: booked or freed, consistently |
 | `holdExistsClearsAfterExpiryAcrossNodes` | after the S1 hold expires the user can hold via S2 (≤ ~2 s); RELEASE of the expired hold is OK |
 | `eventSeqGapFreeAndIdenticalOnEveryNodeUnderLoad` | 9 writers for 8 s, 6 subscribers: gap-free, in order, identical on every node |
+| `resubscribeDuringReplicatedWritesNextEventIsSnapshotPlusOne` | re-SUBSCRIBE on every node during writes from all nodes: first EVENT after the snapshot is seq + 1 |
+| `twoNodeCluster`, `fiveNodeCluster` | other cluster sizes (one peer; four peers): one winner per round, converged |
 | `differentShowtimesProgressInParallel` | 6 showtimes × 3 nodes at once: each consistent, seq/booked counts exact |
 | `readFloodWhileWriting` | 12 readers flood reads during a 6-writer race: all OK, slowest < 2 s |
 | `nodeKilledMidRace` | SIGKILL S3 during a race: ≤ 1 winner per seat, every write ≤ timeout + 2 s, survivors read and RETRY |
 | `nodeKilledWhileOthersWait` | SIGKILL S3 with 12 writers waiting on S1/S2: nobody hangs, RETRY afterwards |
+| `frozenNodeThenResumedLateOksIgnored` | SIGSTOP S3: S1/S2 writes RETRY in time; SIGCONT: stale OKs arrive, the next races still have ≤ 1 winner, RETRYed holds never applied |
 | `missingNodeAtStartupBlocksWritesOnly` | 2 of 3 nodes up: reads OK, write RETRY in time, nothing applied |
 | `logsShowNodeIdAndLamportClock` | §5 log lines contain `[S1 L=` / `[S2 L=` (ANSI stripped) |
 | `quietKeepsStatsLine` | §5 `--quiet` hides `ENTER CS` lines but prints `dmutex stats` (at shutdown) |
