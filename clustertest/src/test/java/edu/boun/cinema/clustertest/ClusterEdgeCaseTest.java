@@ -803,7 +803,7 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         assumeRealCluster();
         int timeout = 2;
         start(builder().dmutexTimeout(timeout));
-        Client a = client(1, "fa"), b = client(2, "fb"), c = client(3, "fc");
+        Client a = client(1, "frozen1"), b = client(2, "frozen2"), c = client(3, "frozen3");
         for (int cycle = 0; cycle < 2; cycle++) {
             cluster.node(3).pause();
             try {
