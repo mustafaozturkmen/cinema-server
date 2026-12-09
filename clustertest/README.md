@@ -75,6 +75,7 @@ are skipped there.
 | `confirmRacingExpiryOfHoldFromOtherNode` | CONFIRM via S2 around the TTL of an S1 hold: OK ⇒ B everywhere + 1 booking; HOLD_EXPIRED ⇒ F everywhere |
 | `cancelOnOtherNodeThenRebook` | book via S1, cancel via S2, rebook via S3 at once; second cancel NOT_FOUND |
 | `retrySameReqIdOnAnotherNodeDoesNotDoubleBook` | same reqId re-sent on another node for HOLD/CONFIRM/CANCEL: cached reply or the natural error, never a second hold/booking |
+| `seatUnavailableDetailNamesSeatsFromOtherNodes` | SEAT_UNAVAILABLE detail lists exactly the seats held/booked via other nodes, in plan order; nothing held |
 | `foreignHoldAndBookingRejectedOnEveryNode` | NOT_OWNER for CONFIRM/RELEASE/CANCEL on all nodes |
 | `ownStateVisibleAsMineOnOtherNodes` | own hold via S1 shows `M` on S2, booking shows `Y` on S3 |
 | `validationErrorsIdenticalOnEveryNode` | TOO_MANY_SEATS / NOT_FOUND / BAD_REQUEST everywhere, seq unchanged |
