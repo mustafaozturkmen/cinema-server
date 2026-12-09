@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Timeout;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -528,6 +529,89 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         }
         for (Future<?> f : fs) f.get(30, TimeUnit.SECONDS);
         assertConverged("st6");
+    }
+
+    /**
+     * Randomised mix of HOLD/CONFIRM/RELEASE/CANCEL by 12 users on random nodes over 3 showtimes for 10 s, then
+     * invariants: all nodes converge; every user's MYBOOKINGS is the same on every node; no seat is in two
+     * bookings; the booked seats in the snapshots are exactly the seats of all listed bookings.
+     */
+    @Test
+    void randomWorkloadInvariantsAcrossNodes() throws Exception {
+        startCluster();
+        List<String> sts = List.of("st1", "st2", "st3");
+        AtomicBoolean stop = new AtomicBoolean();
+        List<String> users = new ArrayList<>();
+        List<Future<?>> fs = new ArrayList<>();
+        for (int u = 0; u < 12; u++) {
+            String user = "rand" + u;
+            users.add(user);
+            Client c1 = client(1 + u % 3, user), c2 = client(1 + (u + 1) % 3, user);
+            Random rnd = new Random(42 + u);
+            fs.add(pool.submit(() -> {
+                List<String> myBookings = new ArrayList<>();
+                while (!stop.get()) {
+                    Client c = rnd.nextBoolean() ? c1 : c2;
+                    String st = sts.get(rnd.nextInt(sts.size()));
+                    int k = 1 + rnd.nextInt(3), start = rnd.nextInt(40);
+                    List<String> seats = new ArrayList<>();
+                    for (int j = 0; j < k; j++) seats.add(seat(start + j * 2));
+                    String r = c.call("HOLD", st, String.join(",", seats));
+                    if (r.startsWith("OK ")) {
+                        Client other = rnd.nextBoolean() ? c1 : c2;
+                        String h = holdId(r);
+                        String x;
+                        if (rnd.nextInt(3) > 0) {
+                            do { x = other.call("CONFIRM", h); } while (x.contains("RETRY"));
+                            if (x.startsWith("OK ")) myBookings.add(x.split(" ")[2]);
+                        } else {
+                            do { x = other.call("RELEASE", h); } while (x.contains("RETRY"));
+                        }
+                    }
+                    if (!myBookings.isEmpty() && rnd.nextInt(4) == 0) {
+                        String b = myBookings.remove(rnd.nextInt(myBookings.size()));
+                        String x;
+                        do { x = (rnd.nextBoolean() ? c1 : c2).call("CANCEL", b); } while (x.contains("RETRY"));
+                        assertTrue(x.startsWith("OK "), "CANCEL " + b + " -> " + x);
+                    }
+                }
+                return null;
+            }));
+        }
+        Thread.sleep(10_000);
+        stop.set(true);
+        for (Future<?> f : fs) f.get(60, TimeUnit.SECONDS);
+
+        Map<String, Client.Snap> snaps = new HashMap<>();
+        for (String st : sts) snaps.put(st, assertConverged(st));
+        Map<String, String> seatOwner = new HashMap<>();             // "st/seat" -> bookingId
+        for (String user : users) {
+            Set<String> ref = null;
+            for (int n = 1; n <= 3; n++) {
+                Client c = client(n, user);
+                Set<String> mine = new HashSet<>(c.myBookings());
+                if (ref == null) ref = mine;
+                else assertEquals(ref, mine, user + " MYBOOKINGS differ between S1 and S" + n);
+            }
+            for (String item : ref) {
+                String[] p = item.split(":");
+                for (String seat : p[2].split(";")) {
+                    String prev = seatOwner.put(p[1] + "/" + seat, p[0]);
+                    assertNull(prev, "seat " + p[1] + "/" + seat + " in bookings " + prev + " and " + p[0]);
+                }
+            }
+        }
+        for (String st : sts) {
+            Client.Snap s = snaps.get(st);
+            for (int i = 0; i < Client.PLAN.capacity(); i++) {
+                String id = Client.PLAN.id(i);
+                boolean listed = seatOwner.containsKey(st + "/" + id);
+                char ch = s.states().charAt(i);
+                if (listed) assertEquals('B', ch, st + "/" + id + " is in a booking but shows " + ch);
+                else assertNotEquals('B', ch, st + "/" + id + " shows B but is in no user's MYBOOKINGS");
+            }
+        }
+        System.out.println("[random] booked seats: " + seatOwner.size());
     }
 
     /** Six showtimes written at once from all nodes: each one ends consistent, none is starved. */
