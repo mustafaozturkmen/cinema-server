@@ -78,6 +78,11 @@ are skipped there.
 | `ownStateVisibleAsMineOnOtherNodes` | own hold via S1 shows `M` on S2, booking shows `Y` on S3 |
 | `validationErrorsIdenticalOnEveryNode` | TOO_MANY_SEATS / NOT_FOUND / BAD_REQUEST everywhere, seq unchanged |
 | `closingOneOfTwoConnectionsOnANodeKeepsHold` | only the user's last connection on a node triggers cleanup |
+| `doubleConfirmFromTwoNodes` | the same hold CONFIRMed via S1 and S2 at once: exactly one booking |
+| `doubleCancelFromTwoNodes` | the same booking CANCELled via S1 and S2 at once: one OK, seq +1 only |
+| `releaseRacesConfirmAcrossNodes` | RELEASE via one node vs CONFIRM via another: one wins, the other NOT_FOUND, all agree |
+| `disconnectCleanupRacesConfirmOnOtherNode` | S1 disconnect cleanup vs CONFIRM via S2: booked or freed, consistently |
+| `holdExistsClearsAfterExpiryAcrossNodes` | after the S1 hold expires the user can hold via S2 (≤ ~2 s); RELEASE of the expired hold is OK |
 | `eventSeqGapFreeAndIdenticalOnEveryNodeUnderLoad` | 9 writers for 8 s, 6 subscribers: gap-free, in order, identical on every node |
 | `differentShowtimesProgressInParallel` | 6 showtimes × 3 nodes at once: each consistent, seq/booked counts exact |
 | `readFloodWhileWriting` | 12 readers flood reads during a 6-writer race: all OK, slowest < 2 s |
