@@ -629,6 +629,50 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         }
     }
 
+    /**
+     * S3 is frozen with SIGSTOP (links stay open), writes on S1/S2 time out with RETRY, then S3 resumes and
+     * answers the stale REQUESTs: those late OKs must be ignored (spec §3), and the cluster must work normally again.
+     */
+    @Test
+    void frozenNodeThenResumedLateOksIgnored() throws Exception {
+        assumeRealCluster();
+        int timeout = 2;
+        start(builder().dmutexTimeout(timeout));
+        Client a = client(1, "fa"), b = client(2, "fb"), c = client(3, "fc");
+        for (int cycle = 0; cycle < 2; cycle++) {
+            cluster.node(3).pause();
+            try {
+                for (int i = 0; i < 3; i++) {
+                    String seat = seat(cycle * 10 + i);
+                    long t = System.nanoTime();
+                    List<String> r = together(List.of(() -> a.call("HOLD", "st1", seat), () -> b.call("HOLD", "st1", seat)));
+                    long ms = (System.nanoTime() - t) / 1_000_000;
+                    assertEquals(List.of("RETRY", "RETRY"), r.stream().map(Client::code).toList(), "with S3 frozen: " + r);
+                    assertTrue(ms <= timeout * 1000L + 1500, "RETRY took " + ms + " ms");
+                }
+            } finally {
+                cluster.node(3).resume();
+            }
+            // right after the resume the stale OKs arrive; a fresh race must still have exactly one winner
+            for (int i = 0; i < 5; i++) {
+                String seat = seat(40 + cycle * 10 + i);
+                List<String> r = together(List.of(() -> a.call("HOLD", "st2", seat), () -> b.call("HOLD", "st2", seat),
+                        () -> c.call("HOLD", "st2", seat)));
+                assertTrue(count(r, "OK") <= 1, "two winners after the resume: " + r);
+                if (count(r, "OK") == 0) {
+                    assertTrue(i < 2, "no winner long after the resume: " + r);   // allow the links a moment
+                    continue;
+                }
+                List<Client> cl = List.of(a, b, c);
+                int w = ClusterSpecTest.indexOfOk(r);
+                assertTrue(cl.get(w).call("CONFIRM", holdId(r.get(w))).startsWith("OK "));
+            }
+            Client.Snap s1 = assertConverged("st1");
+            for (int i = 0; i < 3; i++) assertEquals('F', s1.state(seat(cycle * 10 + i)), "a RETRYed hold was applied");
+            assertConverged("st2");
+        }
+    }
+
     /** Two nodes up, one never started: writes RETRY within timeout + 1 s and nothing is applied anywhere. */
     @Test
     void missingNodeAtStartupBlocksWritesOnly() throws Exception {
