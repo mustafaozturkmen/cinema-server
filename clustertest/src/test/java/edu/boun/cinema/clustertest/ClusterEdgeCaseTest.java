@@ -296,6 +296,98 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         assertTrue(y.call("CONFIRM", h).startsWith("OK "));
     }
 
+    /** The same hold confirmed from two nodes at once: exactly one booking. */
+    @Test
+    void doubleConfirmFromTwoNodes() throws Exception {
+        startCluster();
+        for (int round = 0; round < 10; round++) {
+            String user = "dc" + round;
+            Client x = client(1, user), y = client(2, user);
+            String h = holdId(x.call("HOLD", "st1", seat(round)));
+            List<String> r = together(List.of(() -> x.call("CONFIRM", h), () -> y.call("CONFIRM", h)));
+            assertEquals(1, count(r, "OK"), "round " + round + ": " + r);
+            assertTrue(r.stream().allMatch(v -> v.startsWith("OK ") || Client.code(v).equals("NOT_FOUND") || Client.code(v).equals("RETRY")), r.toString());
+            assertEquals(1, client(3, user).myBookings().size());
+        }
+        Client.Snap s = assertConverged("st1");
+        assertEquals(10, s.states().chars().filter(ch -> ch == 'B').count());
+        assertEquals(20, s.seq());
+    }
+
+    /** The same booking cancelled from two nodes at once: exactly one OK, seats freed once. */
+    @Test
+    void doubleCancelFromTwoNodes() throws Exception {
+        startCluster();
+        Client v = client(3, "watcher");
+        long base = v.subscribe("st2").seq();
+        for (int round = 0; round < 10; round++) {
+            String user = "dk" + round;
+            Client x = client(1, user), y = client(2, user);
+            String b = x.call("CONFIRM", holdId(x.call("HOLD", "st2", seat(round)))).split(" ")[2];
+            List<String> r = together(List.of(() -> x.call("CANCEL", b), () -> y.call("CANCEL", b)));
+            assertEquals(1, count(r, "OK"), "round " + round + ": " + r);
+        }
+        Client.Snap s = assertConverged("st2");
+        assertEquals("F".repeat(88), s.states());
+        assertEquals(base + 30, s.seq(), "hold + confirm + one cancel per round");
+    }
+
+    /** RELEASE via one node races CONFIRM via another: one of them wins and every node agrees. */
+    @Test
+    void releaseRacesConfirmAcrossNodes() throws Exception {
+        startCluster();
+        for (int round = 0; round < 12; round++) {
+            String user = "rc" + round, seat = seat(round);
+            Client x = client(1 + round % 3, user), y = client(1 + (round + 1) % 3, user);
+            String h = holdId(x.call("HOLD", "st3", seat));
+            List<String> r = together(List.of(() -> x.call("RELEASE", h), () -> y.call("CONFIRM", h)));
+            boolean confirmed = r.get(1).startsWith("OK ");
+            if (confirmed) assertEquals("NOT_FOUND", Client.code(r.get(0)), "RELEASE after CONFIRM: " + r);
+            else assertTrue(r.get(0).startsWith("OK ") && Client.code(r.get(1)).equals("NOT_FOUND"), r.toString());
+            assertEquals(confirmed ? 'B' : 'F', assertConverged("st3").state(seat), r.toString());
+            assertEquals(confirmed ? 1 : 0, client(1 + (round + 2) % 3, user).myBookings().size());
+        }
+    }
+
+    /** Disconnect cleanup on S1 races a CONFIRM of the same hold via S2: either booked or freed, consistently. */
+    @Test
+    void disconnectCleanupRacesConfirmOnOtherNode() throws Exception {
+        assumeRealCluster();
+        startCluster();
+        for (int round = 0; round < 10; round++) {
+            String user = "dr" + round, seat = seat(round);
+            Client x = client(1, user), y = client(2, user);
+            String h = holdId(x.call("HOLD", "st4", seat));
+            List<String> r = together(List.<Callable<String>>of(() -> { x.close(); return "closed"; }, () -> y.call("CONFIRM", h)));
+            boolean confirmed = r.get(1).startsWith("OK ");
+            if (!confirmed) assertTrue(Set.of("NOT_FOUND", "HOLD_EXPIRED").contains(Client.code(r.get(1))), r.get(1));
+            Thread.sleep(1_000);
+            assertEquals(confirmed ? 'B' : 'F', assertConverged("st4").state(seat), "CONFIRM -> " + r.get(1));
+            assertEquals(confirmed ? 1 : 0, y.myBookings().size());
+        }
+    }
+
+    /** After a hold made via S1 expires, the same user can hold again via S2 at once, and RELEASE of the expired hold is OK. */
+    @Test
+    void holdExistsClearsAfterExpiryAcrossNodes() throws Exception {
+        start(builder().holdTtl(1));
+        Client x = client(1, "eve"), y = client(2, "eve");
+        String h = holdId(x.call("HOLD", "st5", "A3"));
+        assertEquals("HOLD_EXISTS", Client.code(y.call("HOLD", "st5", "A4")));
+        Thread.sleep(1_100);
+        // PROTOCOL: HOLD_EXISTS only while the hold is valid; allow up to ~2 s for the expiry to reach S2 (spec 4.6)
+        long deadline = System.nanoTime() + 3_000_000_000L;
+        String r;
+        do {
+            r = y.call("HOLD", "st5", "A4");
+            if (!r.startsWith("OK ")) Thread.sleep(100);
+        } while (!r.startsWith("OK ") && Client.code(r).equals("HOLD_EXISTS") && System.nanoTime() < deadline);
+        assertTrue(r.startsWith("OK "), "HOLD via S2 after the S1 hold expired: " + r);
+        assertTrue(client(3, "eve").call("RELEASE", h).startsWith("OK "), "RELEASE of an expired hold is OK");
+        Client.Snap s = assertConverged("st5");
+        assertEquals("FH", "" + s.state("A3") + s.state("A4"));
+    }
+
     // ------------------------------------------------------------ ordering, load
 
     /** Writers on all nodes hammer one showtime; every subscriber on every node sees the same gap-free seq stream. */
