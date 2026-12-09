@@ -32,6 +32,8 @@ final class Bot implements Closeable {
     private final ConcurrentHashMap<String, String> subscribing = new ConcurrentHashMap<>();  // reqId -> stId
     private final ConcurrentHashMap<String, Long> lastSeq = new ConcurrentHashMap<>();       // stId -> last applied seq
     private final AtomicLong reqIds = new AtomicLong();
+    /** Differs per loadtest run, so a rerun against the same server never hits its 10-min reply cache for (user, reqId). */
+    private static final String RUN = Long.toString(System.currentTimeMillis() % 2_000_000_000L, 36);
     final AtomicLong events = new AtomicLong();
     final AtomicLong seqGaps = new AtomicLong();
     volatile boolean busy;
@@ -82,7 +84,7 @@ final class Bot implements Closeable {
 
     /** Sends {@code cmd reqId args...} and waits up to 5 s for the reply line. */
     String call(String cmd, String... args) throws IOException, TimeoutException {
-        return callWithId(name.replace("_", "") + "-" + reqIds.incrementAndGet(), cmd, args);   // reqId: [A-Za-z0-9-]
+        return callWithId(name.replace("_", "") + "-" + RUN + "-" + reqIds.incrementAndGet(), cmd, args);   // reqId: [A-Za-z0-9-]
     }
 
     String callWithId(String reqId, String cmd, String... args) throws IOException, TimeoutException {
