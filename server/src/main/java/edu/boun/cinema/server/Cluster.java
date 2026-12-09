@@ -30,7 +30,7 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>Peer wire format (one line each, never seen by phones):
  * {@code HELLO <id>}, {@code REQUEST <st> <ts> <from>}, {@code OK <st> <reqTs> <from> <clock>},
- * {@code UPDATE <from> <clock> <payload>}. Every node sends on its own outgoing link and receives on the
+ * {@code UPDATE <from> <clock> <updId> <payload>}, {@code ACK <updId> <from>} (sent after the UPDATE is applied). Every node sends on its own outgoing link and receives on the
  * link the peer opened, so each direction is one FIFO TCP stream: an UPDATE queued before a deferred OK
  * is processed first by the receiver.
  *
@@ -75,10 +75,13 @@ final class Cluster implements AutoCloseable {
     private final Set<Integer> seen = new TreeSet<>();          // guarded by this: every peer id ever connected
     /** OKs for a peer whose REQUEST arrived before our link to it was up (startup); sent once it is. */
     private final Map<Integer, List<String>> backlog = new HashMap<>();   // guarded by this
+    /** Synchronous replication: update id -> peers that have not acked it yet. */
+    private final Map<Long, Set<Integer>> acks = new HashMap<>();   // guarded by this
+    private long updIds;                                        // guarded by this
     private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
 
     // stats, guarded by this
-    private long entries, requests, oksSent, updates, timeouts, waitNs;
+    private long entries, requests, oksSent, updates, timeouts, waitNs, ackWaits, ackNs, ackTimeouts;
     private String lastStats = "";
 
     private volatile boolean closed;
@@ -191,22 +194,78 @@ final class Cluster implements AutoCloseable {
         }
     }
 
-    /** Leaves the critical section: UPDATE to every peer first, then the deferred OKs (same FIFO links). */
-    void release(String st, String update, String what) {
+    /**
+     * Leaves the critical section: UPDATE to every peer first, then the deferred OKs (same FIFO links).
+     * Returns the update id to pass to {@link #awaitAcks} (0 = nothing was sent).
+     */
+    long release(String st, String update, String what) {
         synchronized (this) {
-            if (update != null) {
+            long id = 0;
+            if (update != null && !out.isEmpty()) {
                 clock++;
-                String msg = "UPDATE " + me + " " + clock + " " + update;
-                for (Out o : out.values()) { o.send(msg); updates++; }
+                id = ++updIds;
+                String msg = "UPDATE " + me + " " + clock + " " + id + " " + update;
+                Set<Integer> waiting = new HashSet<>();
+                for (Map.Entry<Integer, Out> e : out.entrySet()) {
+                    e.getValue().send(msg);
+                    updates++;
+                    if (in.contains(e.getKey())) waiting.add(e.getKey());   // live peer: it will ack
+                }
+                if (!waiting.isEmpty()) acks.put(id, waiting);
+                else id = 0;
                 step("UPDATE   " + what + " -> " + names(out.keySet()));
             }
-            if (noDmutex) return;
+            if (noDmutex) return id;
             Ra ra = ra(st);
             String sent = flushDeferred(st, ra);
             ra.state = State.IDLE;
             step("EXIT  CS st=" + st + (sent.isEmpty() ? "" : ", deferred OK -> " + sent));
             ra.local.unlock();
+            return id;
         }
+    }
+
+    /**
+     * Read-your-writes across nodes: after the CS (no RA lock, no seat lock held) wait until every live peer has
+     * applied the UPDATE, so the client's next request on another node sees it. A peer whose link drops stops
+     * counting; after --dmutex-timeout we give up waiting. The write is committed either way, so the caller
+     * still answers OK.
+     */
+    void awaitAcks(long id) {
+        if (id == 0) return;
+        long t0 = System.nanoTime();
+        long deadline = t0 + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        synchronized (this) {
+            Set<Integer> waiting = acks.get(id);
+            try {
+                while (waiting != null && !waiting.isEmpty()) {
+                    long left = deadline - System.nanoTime();
+                    if (left <= 0) {
+                        ackTimeouts++;
+                        step("ACK      timeout for update #" + id + ", no ack from " + names(waiting) + " -> reply anyway");
+                        break;
+                    }
+                    TimeUnit.NANOSECONDS.timedWait(this, left);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                acks.remove(id);
+                ackWaits++;
+                ackNs += System.nanoTime() - t0;
+            }
+        }
+    }
+
+    private synchronized void onAck(long id, int j) {
+        Set<Integer> waiting = acks.get(id);
+        if (waiting != null && waiting.remove(j) && waiting.isEmpty()) notifyAll();
+    }
+
+    /** A peer is gone: stop waiting for its acks. Caller holds this. */
+    private void forgetAcks(int j) {
+        for (Set<Integer> w : acks.values()) w.remove(j);
+        notifyAll();
     }
 
     /** Caller holds this. Sends the OKs deferred for st; returns the receivers for the log. */
@@ -256,12 +315,18 @@ final class Cluster implements AutoCloseable {
         notifyAll();
     }
 
-    private void onUpdate(int j, long ts, String payload) {
+    private void onUpdate(int j, long ts, long id, String payload) {
         synchronized (this) {
             clock = Math.max(clock, ts) + 1;
             step("UPDATE   <- S" + j + " " + BookingService.describeUpdate(payload));
         }
-        booking.applyRemote(payload);                           // before this link's next message (FIFO)
+        booking.applyRemote(payload, () -> sendAck(j, id));     // before this link's next message (FIFO)
+    }
+
+    /** After the UPDATE is applied (it may wait in the hold-back buffer for an earlier one). */
+    private synchronized void sendAck(int j, long id) {
+        Out o = out.get(j);
+        if (o != null) o.send("ACK " + id + " " + me);
     }
 
     // ---------------------------------------------------------------- links
@@ -318,7 +383,11 @@ final class Cluster implements AutoCloseable {
                         String[] g = line.split(" ");
                         onOk(g[1], Long.parseLong(g[2]), Integer.parseInt(g[3]), Long.parseLong(g[4]));
                     }
-                    case "UPDATE" -> onUpdate(Integer.parseInt(f[1]), Long.parseLong(f[2]), f[3]);
+                    case "UPDATE" -> {
+                        String[] g = line.split(" ", 5);
+                        onUpdate(Integer.parseInt(g[1]), Long.parseLong(g[2]), Long.parseLong(g[3]), g[4]);
+                    }
+                    case "ACK" -> onAck(Long.parseLong(f[1]), Integer.parseInt(f[2]));
                     default -> { }                              // heartbeat / unknown: ignore
                 }
             }
@@ -330,6 +399,7 @@ final class Cluster implements AutoCloseable {
                 Out o;
                 synchronized (this) {
                     in.remove(j);
+                    forgetAcks(j);
                     o = out.remove(j);                          // the peer is gone: drop our link to it too
                     if (!closed) step("LINK     <- S" + j + " DOWN: writes on this node now answer RETRY");
                     notifyAll();
@@ -423,7 +493,9 @@ final class Cluster implements AutoCloseable {
     synchronized String statsLine() {
         double avg = entries == 0 ? 0 : waitNs / 1e6 / entries;
         return "dmutex stats: entries=" + entries + " REQUEST=" + requests + " OK=" + oksSent + " UPDATE=" + updates
-                + " avg wait=" + String.format(java.util.Locale.ROOT, "%.2f", avg) + " ms retries=" + timeouts;
+                + " avg wait=" + String.format(java.util.Locale.ROOT, "%.2f", avg) + " ms"
+                + " avg ack=" + String.format(java.util.Locale.ROOT, "%.2f", ackWaits == 0 ? 0 : ackNs / 1e6 / ackWaits) + " ms"
+                + " retries=" + timeouts + (ackTimeouts > 0 ? " ackTimeouts=" + ackTimeouts : "");
     }
 
     void printStats(boolean always) {

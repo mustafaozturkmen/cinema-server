@@ -385,7 +385,9 @@ public final class BookingService {
     /** What the current critical section changed, collected for the UPDATE (one per thread, set only inside a CS). */
     private final ThreadLocal<Delta> delta = new ThreadLocal<>();
     private final Object applyLock = new Object();
-    private final List<String[]> pendingUpdates = new ArrayList<>();   // guarded by applyLock
+    private final List<PendingUpdate> pendingUpdates = new ArrayList<>();   // guarded by applyLock
+
+    private record PendingUpdate(String[] f, Runnable onApplied) {}
 
     private static final class Delta {
         final String op;
@@ -418,17 +420,20 @@ public final class BookingService {
         Delta d = new Delta(op, st, st.seq.get());
         delta.set(d);
         String upd = null, what = null;
+        Result r;
+        long updateId = 0;
         try {
-            Result r = body.get();
+            r = body.get();
             if (!d.holds.isEmpty() || !d.bookings.isEmpty()) {
                 upd = encode(d, r.event());
                 what = describeUpdate(upd);
             }
-            return r;
         } finally {
             delta.remove();
-            c.release(st.id, upd, what);
+            updateId = c.release(st.id, upd, what);
         }
+        c.awaitAcks(updateId);      // outside the CS and the seat locks: peers applied it before the client hears OK
+        return r;
     }
 
     // UPDATE payload: op|st|base|seq|event|holds|bookings|seats  ("-" = none / null)
@@ -473,27 +478,34 @@ public final class BookingService {
      * Applies a peer's UPDATE on the local copy. An UPDATE whose base seq is ahead of ours waits until the
      * earlier one (from another link) has been applied, so seat states are applied in seq order.
      */
-    void applyRemote(String payload) {
+    void applyRemote(String payload) { applyRemote(payload, () -> { }); }
+
+    /** {@code onApplied} runs once this update is applied and its event published (the ACK to the sender). */
+    void applyRemote(String payload, Runnable onApplied) {
         List<Event> out = new ArrayList<>();
+        List<Runnable> done = new ArrayList<>();
         synchronized (applyLock) {
-            pendingUpdates.add(payload.split("\\|", -1));
+            pendingUpdates.add(new PendingUpdate(payload.split("\\|", -1), onApplied));
             boolean progress = true;
             while (progress) {
                 progress = false;
-                for (java.util.Iterator<String[]> it = pendingUpdates.iterator(); it.hasNext(); ) {
-                    String[] f = it.next();
+                for (java.util.Iterator<PendingUpdate> it = pendingUpdates.iterator(); it.hasNext(); ) {
+                    PendingUpdate p = it.next();
+                    String[] f = p.f();
                     Showtime st = catalog.showtime(f[1]);
-                    if (st == null) { it.remove(); continue; }
+                    if (st == null) { it.remove(); done.add(p.onApplied()); continue; }
                     if (Long.parseLong(f[2]) > st.seq.get() && pendingUpdates.size() <= 64) continue;
                     it.remove();
                     Event e = applyOne(st, f);
                     if (e != null) out.add(e);
+                    done.add(p.onApplied());
                     progress = true;
                     break;
                 }
             }
         }
         for (Event e : out) sink.publish(e);                    // after unlocking, like a local change
+        for (Runnable r : done) r.run();                        // then ACK: the peer may now answer its client
     }
 
     private Event applyOne(Showtime st, String[] f) {
