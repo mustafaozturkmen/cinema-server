@@ -115,6 +115,16 @@ final class Cluster implements AutoCloseable {
             ALL.remove(p);
         }
 
+        /** SIGSTOP / SIGCONT: a frozen (very slow) node whose TCP links stay open. */
+        void pause() throws Exception { signal("-STOP"); }
+
+        void resume() throws Exception { signal("-CONT"); }
+
+        private void signal(String sig) throws Exception {
+            Process k = new ProcessBuilder("kill", sig, String.valueOf(proc.pid())).inheritIO().start();
+            if (k.waitFor() != 0) fail("kill " + sig + " " + proc.pid() + " failed");
+        }
+
         String tail(int lines) {
             try {
                 List<String> all = Files.readAllLines(log, StandardCharsets.UTF_8);
@@ -244,7 +254,12 @@ final class Cluster implements AutoCloseable {
     public void close() {
         for (Node node : nodes) {
             Process p = node.proc;
-            if (p == null) continue;
+            if (p == null || !p.isAlive()) continue;
+            try {
+                node.resume();                 // a SIGSTOPped node would ignore SIGTERM
+            } catch (Throwable ignored) {
+                // best effort
+            }
             p.destroy();                       // SIGTERM first so shutdown stats reach the log
         }
         for (Node node : nodes) {
