@@ -1,0 +1,43 @@
+// Black-box tests of C2 (multi-node cluster, docs/07-c2-spec.md). They start real server
+// processes from a jar and talk to them over TCP with the phone protocol.
+//
+//   ./gradlew :clustertest:test                                   (jar: ../server/build/libs/server.jar, built first)
+//   ./gradlew :clustertest:test -DCINEMA_SERVER_JAR=/path/server.jar   (or env CINEMA_SERVER_JAR)
+//   ./gradlew :clustertest:demoTest                               (the --no-dmutex double-booking demo)
+//
+// The tests only run when a clustertest task is named on the command line, so a plain
+// `./gradlew test` of the other modules does not start any server processes.
+
+dependencies {
+    testImplementation project(':protocol')
+    testImplementation platform('org.junit:junit-bom:5.13.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def jarOverride = providers.systemProperty('CINEMA_SERVER_JAR')
+        .orElse(providers.environmentVariable('CINEMA_SERVER_JAR'))
+def serverJar = jarOverride.orElse(project(':server').layout.buildDirectory.file('libs/server.jar').get().asFile.absolutePath)
+def requested = gradle.startParameter.taskNames.any { it.contains('clustertest') }
+
+tasks.withType(Test).configureEach {
+    if (!jarOverride.isPresent()) dependsOn ':server:jar'
+    onlyIf { requested }
+    systemProperty 'CINEMA_SERVER_JAR', serverJar.get()
+    systemProperty 'cluster.logDir', layout.buildDirectory.dir('cluster-logs').get().asFile.absolutePath
+    maxParallelForks = 1                      // every test starts its own processes; keep the machine calm
+    outputs.upToDateWhen { false }            // the jar under test may change without Gradle noticing
+    testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat = 'full'; showStandardStreams = true }
+}
+
+test {
+    useJUnitPlatform { excludeTags 'demo' }
+}
+
+tasks.register('demoTest', Test) {
+    description = 'Runs the @Tag("demo") cluster tests (--no-dmutex double booking).'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { includeTags 'demo' }
+}
