@@ -458,7 +458,7 @@ public final class BookingService {
         return d.op + "|" + d.st.id + "|" + d.base + "|" + d.st.seq.get() + "|" + e + "|" + or(hs) + "|" + or(bs) + "|" + or(ss);
     }
 
-    /** Log form of an UPDATE payload, e.g. "st=st3 HOLD E8 seq=7". */
+    /** Log form of an UPDATE payload, e.g. "st=st3 HOLD E8 seq=7 [h33]". */
     static String describeUpdate(String payload) {
         String[] f = payload.split("\\|", -1);
         String seats = "";
@@ -466,7 +466,7 @@ public final class BookingService {
         String ids = "";
         if (!f[5].equals("-")) ids += " " + f[5].split("/", 2)[0];
         if (!f[6].equals("-")) ids += " " + f[6].split("/", 2)[0];
-        return "st=" + f[1] + " " + f[0] + ids + seats + " seq=" + f[3];
+        return "st=" + f[1] + " " + f[0] + seats + " seq=" + f[3] + " [" + ids.trim() + "]";
     }
 
     /**

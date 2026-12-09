@@ -245,7 +245,7 @@ final class Cluster implements AutoCloseable {
             return;
         }
         ra.oks.add(j);
-        step("OK       <- S" + j + " st=" + st + " for ts=" + reqTs + " (" + ra.oks.size() + "/" + peers.size() + ")");
+        step("OK       <- S" + j + " for ts=" + reqTs + " (" + ra.oks.size() + "/" + peers.size() + ")");
         notifyAll();
     }
 
@@ -414,7 +414,7 @@ final class Cluster implements AutoCloseable {
     synchronized String statsLine() {
         double avg = entries == 0 ? 0 : waitNs / 1e6 / entries;
         return "dmutex stats: entries=" + entries + " REQUEST=" + requests + " OK=" + oksSent + " UPDATE=" + updates
-                + " timeouts=" + timeouts + " avg wait=" + String.format("%.2f", avg) + " ms";
+                + " avg wait=" + String.format(java.util.Locale.ROOT, "%.2f", avg) + " ms retries=" + timeouts;
     }
 
     void printStats(boolean always) {
