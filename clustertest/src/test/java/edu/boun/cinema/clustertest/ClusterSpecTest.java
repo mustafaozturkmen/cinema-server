@@ -24,6 +24,7 @@ class ClusterSpecTest extends ClusterTestBase {
 
     @Test
     void spec2_nodeFlagWithoutPeersIsPlainSingleServer() throws Exception {
+        assumeRealCluster();
         start(builder().singleNode().extra("--node", "2"));
         Client a = client(1, "alice");
         Client b = client(1, "bob");
@@ -285,6 +286,7 @@ class ClusterSpecTest extends ClusterTestBase {
 
     @Test
     void spec4_7_disconnectReleasesOnlyHoldsMadeViaThatNode() throws Exception {
+        assumeRealCluster();
         startCluster();
         Client a1 = client(1, "alice");
         Client a2 = client(2, "alice");
@@ -307,6 +309,7 @@ class ClusterSpecTest extends ClusterTestBase {
 
     @Test
     void spec4_8_tokensAreNodeLocal() throws Exception {
+        assumeRealCluster();
         startCluster();
         String token = client(1, "alice").login("alice");
         Client other = raw(2);
@@ -321,6 +324,7 @@ class ClusterSpecTest extends ClusterTestBase {
 
     @Test
     void spec4_9_readsAnswerFromLocalCopyWhilePeerDown() throws Exception {
+        assumeRealCluster();
         start(builder().dmutexTimeout(5));
         Client a = client(1, "alice");
         String bk = a.call("CONFIRM", holdId(a.call("HOLD", "st1", "A1")));
@@ -348,6 +352,7 @@ class ClusterSpecTest extends ClusterTestBase {
 
     @Test
     void spec4_10_writesReturnRetryWhenANodeIsDown() throws Exception {
+        assumeRealCluster();
         int timeout = 3;
         start(builder().dmutexTimeout(timeout));
         Client a = client(1, "alice");
@@ -368,6 +373,7 @@ class ClusterSpecTest extends ClusterTestBase {
 
     @Test
     void spec4_11_staggeredStartupEventuallyWritable() throws Exception {
+        assumeRealCluster();
         int timeout = 2;
         start(builder().dontStart().dmutexTimeout(timeout));
         cluster.node(3).start();
