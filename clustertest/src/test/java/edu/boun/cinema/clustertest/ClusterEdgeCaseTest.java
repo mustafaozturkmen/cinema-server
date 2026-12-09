@@ -545,13 +545,14 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
         for (int n = 1; n <= 3; n++) for (int i = 0; i < 4; i++) cs.add(client(n, "k" + n + "x" + i));
         Map<String, List<String>> oks = new ConcurrentHashMap<>();
         AtomicLong worst = new AtomicLong();
-        long killAt = System.nanoTime() + 1_500_000_000L;
-        boolean killed = false;
-        for (int round = 0; round < 2_000; round++) {
-            if (!killed && System.nanoTime() > killAt) {
-                cluster.node(3).kill();
-                killed = true;
-            }
+        AtomicLong killedAt = new AtomicLong();
+        Future<?> killer = pool.submit(() -> {              // kills S3 while a round is in flight
+            Thread.sleep(1_500);
+            cluster.node(3).kill();
+            killedAt.set(System.nanoTime());
+            return null;
+        });
+        for (int round = 0; round < 5_000; round++) {
             String seat = seat(round);
             List<Callable<String>> tasks = new ArrayList<>();
             for (Client c : cs) tasks.add(() -> {
@@ -570,9 +571,10 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
                 }
             });
             together(tasks);
-            if (killed && round > 0 && System.nanoTime() > killAt + Duration.ofSeconds(timeout + 4).toNanos()) break;
+            if (killer.isDone() && System.nanoTime() > killedAt.get() + Duration.ofSeconds(timeout + 4).toNanos()) break;
         }
-        assertTrue(killed, "the race ended before the kill");
+        killer.get(10, TimeUnit.SECONDS);
+        assertTrue(System.nanoTime() > killedAt.get() + Duration.ofSeconds(timeout).toNanos(), "the race ended too soon after the kill");
         for (var e : oks.entrySet()) assertEquals(1, e.getValue().size(), "seat " + e.getKey() + " won by " + e.getValue());
         assertTrue(worst.get() <= (timeout + 2) * 1000L, "a write took " + worst.get() + " ms (timeout " + timeout + " s)");
         for (int n = 1; n <= 2; n++) {
@@ -580,7 +582,7 @@ class ClusterEdgeCaseTest extends ClusterTestBase {
             assertTrue(r.call("SHOWTIMES", "m3").startsWith("OK "));
             assertTrue(r.call("SUBSCRIBE", "st6").startsWith("OK "));
             long t = System.nanoTime();
-            assertEquals("RETRY", Client.code(r.call("HOLD", "st6", "H12")));
+            assertEquals("RETRY", Client.code(r.call("HOLD", "st7", "H12")));
             assertTrue((System.nanoTime() - t) / 1_000_000 <= timeout * 1000L + 1500);
         }
     }
