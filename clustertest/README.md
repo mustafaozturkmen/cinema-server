@@ -88,6 +88,7 @@ are skipped there.
 | `eventSeqGapFreeAndIdenticalOnEveryNodeUnderLoad` | 9 writers for 8 s, 6 subscribers: gap-free, in order, identical on every node |
 | `resubscribeDuringReplicatedWritesNextEventIsSnapshotPlusOne` | re-SUBSCRIBE on every node during writes from all nodes: first EVENT after the snapshot is seq + 1 |
 | `twoNodeCluster`, `fiveNodeCluster` | other cluster sizes (one peer; four peers): one winner per round, converged |
+| `randomWorkloadInvariantsAcrossNodes` | 12 users, 2 nodes each, random HOLD/CONFIRM/RELEASE/CANCEL for 10 s: converged; MYBOOKINGS equal on every node; no seat in two bookings; B seats = booked seats |
 | `differentShowtimesProgressInParallel` | 6 showtimes × 3 nodes at once: each consistent, seq/booked counts exact |
 | `readFloodWhileWriting` | 12 readers flood reads during a 6-writer race: all OK, slowest < 2 s |
 | `nodeKilledMidRace` | SIGKILL S3 during a race: ≤ 1 winner per seat, every write ≤ timeout + 2 s, survivors read and RETRY |
