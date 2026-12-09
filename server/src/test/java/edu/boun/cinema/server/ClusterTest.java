@@ -137,6 +137,27 @@ class ClusterTest {
         }
     }
 
+    /** Read-your-writes: an id returned by one node is usable on another node immediately (synchronous UPDATE acks). */
+    @Test
+    void idFromOneNodeWorksAtOnceOnAnother() throws Exception {
+        try (TestClient a = new TestClient(nodes.get(0).port()); TestClient b = new TestClient(nodes.get(1).port());
+             TestClient c = new TestClient(nodes.get(2).port())) {
+            a.login("dora");
+            b.login("dora");
+            c.login("dora");
+            for (int i = 0; i < 100; i++) {
+                String seat = "C" + (i % 10 + 1);
+                String h = a.call("HOLD a" + i + " st6 " + seat);
+                assertTrue(h.startsWith("OK"), h);
+                String conf = b.call("CONFIRM b" + i + " " + h.split(" ")[2]);
+                assertTrue(conf.startsWith("OK"), conf);
+                String bookingId = conf.split(" ")[2];
+                assertTrue(c.call("MYBOOKINGS m" + i).contains(bookingId));
+                assertEquals("OK c" + i, c.call("CANCEL c" + i + " " + bookingId));
+            }
+        }
+    }
+
     @Test
     void writesAnswerRetryWhenANodeIsDown() throws Exception {
         nodes.get(2).close();
